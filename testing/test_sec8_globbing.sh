@@ -402,6 +402,9 @@ out_down_clear = send_and_read(b"\x1b[A\x1b[Becho after_clear\n")
 # 7. Test Backspace editing: type 'echo typoXX', send two backspaces (\x7f\x7f), then '_fixed\n'
 out_backspace = send_and_read(b"echo typoXX\x7f\x7f_fixed\n")
 
+# 8. Special keys (Delete, Home, End, Page Up/Down, Ctrl+Arrow) are ignored and add no stray characters such as '~'
+out_special_keys = send_and_read(b"echo keys_ok\x1b[3~\x1b[H\x1b[F\x1bOH\x1b[5~\x1b[6~\x1b[1;5C\n")
+
 send_and_read(b"exit\n")
 proc.wait(timeout=2)
 os.close(master)
@@ -411,6 +414,7 @@ print("UP_MULTI_OK=" + str("hist_first" in out_up_three.split("\n")[1] if "\n" i
 print("DOWN_NAV_OK=" + str("hist_second" in out_up_down.split("\n")[1] if "\n" in out_up_down else False))
 print("DOWN_CLEAR_OK=" + str("after_clear" in out_down_clear and "hist_secondecho" not in out_down_clear))
 print("BACKSPACE_OK=" + str("typo_fixed" in out_backspace and "typoXX" not in out_backspace.split("\n")[1]))
+print("SPECIAL_KEYS_OK=" + str("keys_ok" in out_special_keys and "keys_ok~" not in out_special_keys and "keys_okH" not in out_special_keys))
 EOF
 )
 
@@ -442,6 +446,12 @@ if grep -q "BACKSPACE_OK=True" <<< "$HISTORY_PTY_OUT"; then
     pass "Backspace (ASCII 127 / BS) deletes characters from the input buffer and screen"
 else
     fail "Backspace editing failed" "$HISTORY_PTY_OUT"
+fi
+
+if grep -q "SPECIAL_KEYS_OK=True" <<< "$HISTORY_PTY_OUT"; then
+    pass "Delete, Home, End, Page Up/Down and Ctrl+Arrow keys are ignored without adding stray characters"
+else
+    fail "Special key sequences added stray characters" "$HISTORY_PTY_OUT"
 fi
 
 RING_PTY_OUT=$(python3 - "$SRC_DIR" << 'EOF'

@@ -17,13 +17,14 @@ This repository contains the implementation of **`s3` (Software Systems Shell)**
 │       └── phrases.txt     # Sample text file for testing shell commands
 ├── testing/                # Automated regression & verification test suites
 │   ├── test_sec0_to_7.sh   # Master automated test suite (Sections 0–7, 66 tests)
-│   ├── test_sec8_globbing.sh # Globbing, redirection, and usability (48 tests)
+│   ├── test_sec8_globbing.sh # Globbing, redirection, and usability (49 tests)
 │   └── test_job_control.py  # Background execution and interactive job control
 ├── images/                 # Screenshots used in this README
 │   ├── custom_prompt.png
 │   └── tab_completition.png
 ├── assistance/             # Concept & system call study guides for Sections 1–8
 ├── TASKS.md                # Interactive sprint & test checklist
+├── TESTS.md                # Table of every test case, grouped by feature
 ├── LICENSE
 └── README.md
 ```
@@ -43,9 +44,11 @@ From the repository root:
 
 ```bash
 ./testing/test_sec0_to_7.sh     # Runs all 66 tests covering Sections 0–7 (Core 70%)
-./testing/test_sec8_globbing.sh # Runs 48 Section 8 regression tests
+./testing/test_sec8_globbing.sh # Runs 49 Section 8 regression tests
 python3 testing/test_job_control.py
 ```
+
+See [TESTS.md](TESTS.md) for a table of every test case, grouped by feature.
 
 ---
 # Features Implemented
@@ -177,7 +180,7 @@ E.g. `cd` Tab beeps, because `cd`, `cd-drive`, `cd-info`... all share only `cd`.
 
 #### Signal handling `(Ctrl+C / Ctrl+\)`
 
-- The main shell ignores Ctrl+C and Ctrl+\.
+- The main shell ignores `Ctrl+C` and `Ctrl+\`.
 - Child processes restore the default dispositions before executing a command. Subshells and their descendants share the job's process group, so terminal signals reach them together.
 
 While the user is typing, the terminal is in raw mode for history and tab completion. `ISIG` is turned off as well, so Ctrl+C doesn't send a signal but arrives as the byte `3`. The shell then prints `^C`, throws away the typed line and shows a fresh prompt like Bash. Other control keys like Ctrl+\ or Ctrl+Z are ignored instead of being added to the line.
@@ -229,9 +232,11 @@ At startup `realpath(argv[0])` saves the full path of the running `s3`. Without 
 | No variable expansion | `echo $HOME` | prints `$HOME` literally |
 | No stderr redirection | `ls nosuch 2> err.txt` | `2` is passed to `ls` as an argument |
 | Heredocs (`<<`) not supported | `cat << EOF` | read as two `<` operators |
-| Only one redirection per direction | `ls > a > b` | rejected with an error |
-| No left/right arrow editing | ← / → | ignored; only Backspace edits the line |
+| Only one redirection per direction | `ls > a > b` | rejected with the error `multiple redirection tokens`; Bash would create both files and write to the last |
+| No cursor movement while typing | ← / →, Home, End, Delete | keys are ignored (no stray characters); only Backspace edits the line |
 | History is not saved | restart `s3` | history starts empty each session |
+| No `jobs` command | `jobs` | `execvp: No such file or directory`; `fg %N` / `bg %N` work, but job numbers are only shown when a job starts |
+| `exit` ignores a status code | `exit 3` | the shell exits with status 0 |
 
 ---
 # Who Did What
@@ -240,6 +245,6 @@ At startup `realpath(argv[0])` saves the full path of the running `s3`. Without 
 |---|---|
 | **Both** | Section 1 basic command execution (pair programmed) |
 | **Advait** | combined redirection (`<`, `>`, `>>`), pipes of any length, subshells inside pipelines, job control, process-management tests |
-| **Srivathsan** | `cd` and prompt, batched commands (`;`), subshells and nesting, globbing, history, tab completion, custom prompt, signal handling |
+|` **Ssssdsrivathsan** | `cd` and prompt, batched commands (`;`), subshells and nesting, globbing, history, tab completion, custom prompt, signal handling |
 
 See [TASKS.md](TASKS.md) for the full task-by-task breakdown.

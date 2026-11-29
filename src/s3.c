@@ -58,8 +58,15 @@ static struct termios raw_term;
 //Handles Up/Down arrow ANSI escape sequences to navigate command history
 static void handle_history_arrows(char line[], int *len, int *hist_idx, const char shell_prompt[]){
     int d = read_shell_char();
-    if (d == '['){
+    if (d == 'O'){ // some terminals send Home/End as ESC O H / ESC O F: read and ignore the last character
+        read_shell_char();
+    }else if (d == '['){
         int e = read_shell_char();
+        // longer sequences have digits/';' before their final character, e.g. Delete = ESC [ 3 ~
+        // read them all so the final character (like '~') is not typed into the line
+        while ((e >= '0' && e <= '9') || (e == ';')){
+            e = read_shell_char();
+        }
         if ((e == 'A') && (*hist_idx > 0)){ // up arrow go to previous command
             (*hist_idx)--;
             int phys_idx = (history_start + *hist_idx) % MAX_HISTORY;
@@ -113,7 +120,7 @@ static void apply_tab_matches(char line[], int *len, int start, const char shell
             putchar('\a');
             fflush(stdout);
             return;
-        }else if (count > 100){ // many matches: ask before printing them all
+        }else if (count > TAB_LIST_CONFIRM_LIMIT){ // many matches: ask before printing them all
             printf("\nDisplay all %zu possibilities? (y/n) ", count);
             fflush(stdout); // raw mode: make sure the question shows before waiting for a key
             int input = read_shell_char();
@@ -238,8 +245,8 @@ static void handle_tab_completion(char line[], int *len, const char shell_prompt
             prev--;
         }
         if ((prev < 0 || strchr(";|(&", line[prev]) != NULL) && strchr(&line[start], '/') == NULL){
-            char *matches[1024];
-            size_t match_count = collect_path_commands(&line[start], matches, 1024);
+            char *matches[MAX_TAB_MATCHES];
+            size_t match_count = collect_path_commands(&line[start], matches, MAX_TAB_MATCHES);
             apply_tab_matches(line, len, start, shell_prompt, (const char * const *)matches, match_count, second_tab);
             for (size_t i = 0; i < match_count; i++){
                 free(matches[i]);
@@ -309,13 +316,13 @@ void read_command_line(char line[], char lwd[]){
             int second_tab = last_key_was_tab;
             last_key_was_tab = 0;
             int c = read_shell_char();
-            if (c == EOF || c == 4){ // handle Ctrl+D or EOF
+            if (c == EOF || c == KEY_CTRL_D){ // handle Ctrl+D or EOF
                 if (c == EOF || len == 0){
                     tcsetattr(STDIN_FILENO, TCSANOW, &orig_term); // restore previous terminal attributes
                     putchar('\n');
                     exit(0);
                 }
-            }else if (c == 3){
+            }else if (c == KEY_CTRL_C){ // Ctrl+C while typing: discard the line
                 printf("^C\n%s", shell_prompt);
                 len = 0;
                 line[0] = '\0';
@@ -323,13 +330,13 @@ void read_command_line(char line[], char lwd[]){
                 line[len] = '\0';
                 putchar('\n');
                 break;
-            }else if (c == 127 || c == '\b'){ // remove characters when backspace is entered
+            }else if (c == KEY_BACKSPACE || c == '\b'){ // remove characters when backspace is entered
                 if (len > 0){
                     len--;
                     line[len] = '\0';
                     printf("\b \b");
                 }
-            }else if (c == '\033'){ // arrow keys pressed
+            }else if (c == KEY_ESCAPE){ // arrow, Delete, Home... keys start with ESC
                 handle_history_arrows(line, &len, &hist_idx, shell_prompt);
             }else if (c == '\t'){ // tab entered try to complete command
                 handle_tab_completion(line, &len, shell_prompt, second_tab);

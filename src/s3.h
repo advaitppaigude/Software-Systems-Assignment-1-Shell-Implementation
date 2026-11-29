@@ -23,6 +23,16 @@
 #define MAX_PROMPT_LEN 1024
 #define MAX_HISTORY 100
 
+//Tab completion limits
+#define MAX_TAB_MATCHES 1024        // most command matches collected from $PATH
+#define TAB_LIST_CONFIRM_LIMIT 100  // ask "Display all N possibilities?" above this many matches
+
+//Key codes read in raw terminal mode
+#define KEY_CTRL_C 3
+#define KEY_CTRL_D 4
+#define KEY_ESCAPE 27       // start of arrow / Delete / Home key sequences
+#define KEY_BACKSPACE 127
+
 //Enum for readable argument indices (use where required)
 enum ArgIndex
 {
