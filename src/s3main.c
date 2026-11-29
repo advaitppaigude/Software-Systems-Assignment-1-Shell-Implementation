@@ -1,6 +1,8 @@
 #include "s3.h"
 
 int main(int argc, char *argv[]){
+    signal(SIGINT, SIG_IGN);  // Ctrl+C must not kill the shell
+    signal(SIGQUIT, SIG_IGN); // Ctrl+\ must not kill the shell
     ///Stores the command line input
     char line[MAX_LINE];
 
