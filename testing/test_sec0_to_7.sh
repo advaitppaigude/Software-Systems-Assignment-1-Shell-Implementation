@@ -424,13 +424,15 @@ cat << 'EOF' > "$TEST_TMP/batch_paren_test.c"
 int main(void) {
     char line[MAX_LINE] = "echo start ; (cd /var/log ; cat syslog) ; date";
     char *batch_cmds[MAX_ARGS];
+    int background[MAX_ARGS];
     int batch_count = 0;
 
-    parse_batched_commands(line, batch_cmds, &batch_count);
+    if (parse_command_list(line, batch_cmds, background, &batch_count) < 0) return 5;
     if (batch_count != 3) return 1;
     if (strcmp(batch_cmds[0], "echo start ") != 0) return 2;
     if (strcmp(batch_cmds[1], " (cd /var/log ; cat syslog) ") != 0) return 3;
     if (strcmp(batch_cmds[2], " date") != 0) return 4;
+    if (background[0] || background[1] || background[2]) return 6;
     return 0;
 }
 EOF

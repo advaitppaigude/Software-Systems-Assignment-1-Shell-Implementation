@@ -1,4 +1,11 @@
 #include "s3.h"
+#include <errno.h>
+#include <limits.h>
+#include <sys/select.h>
+
+static int read_shell_char(void);
+static const char *const builtins[] = {"cd", "exit", "fg", "bg"};
+
 static char history[MAX_HISTORY][MAX_LINE];
 static int history_start = 0;
 static int history_count = 0;
@@ -50,9 +57,9 @@ static struct termios raw_term;
 
 //Handles Up/Down arrow ANSI escape sequences to navigate command history
 static void handle_history_arrows(char line[], int *len, int *hist_idx, const char shell_prompt[]){
-    int d = getchar();
+    int d = read_shell_char();
     if (d == '['){
-        int e = getchar();
+        int e = read_shell_char();
         if ((e == 'A') && (*hist_idx > 0)){ // up arrow go to previous command
             (*hist_idx)--;
             int phys_idx = (history_start + *hist_idx) % MAX_HISTORY;
@@ -109,7 +116,7 @@ static void apply_tab_matches(char line[], int *len, int start, const char shell
         }else if (count > 100){ // many matches: ask before printing them all
             printf("\nDisplay all %zu possibilities? (y/n) ", count);
             fflush(stdout); // raw mode: make sure the question shows before waiting for a key
-            int input = getchar();
+            int input = read_shell_char();
             if (input != 'y'){
                 printf("\n%s%s", shell_prompt, line);
                 return;
@@ -178,18 +185,9 @@ static size_t collect_path_commands(const char *prefix, char *matches[], size_t 
         closedir(d);
     }
     free(path_copy);
-    //check for cd or exit this is handled by the shell itself
-    if (strncmp("cd", prefix, prefix_len) == 0){
-        if (count < max){
-            char *command = strdup("cd");
-            if (command != NULL){
-                matches[count++] = command;
-            }
-        }
-    }
-    if (strncmp("exit", prefix, prefix_len) == 0){
-        if (count < max){
-            char *command = strdup("exit");
+    for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]) && count < max; i++){
+        if (strncmp(builtins[i], prefix, prefix_len) == 0){
+            char *command = strdup(builtins[i]);
             if (command != NULL){
                 matches[count++] = command;
             }
@@ -217,7 +215,7 @@ static size_t collect_path_commands(const char *prefix, char *matches[], size_t 
 //Returns 1 if the word starting at start is the argument of a cd command (e.g. "cd t", "ls ; cd t")
 static int is_cd_argument(const char line[], int start){
     int k = start - 1;
-    while ((k >= 0) && (line[k] != ';') && (line[k] != '|') && (line[k] != '(')){ // go back to the start of this command
+    while (k >= 0 && strchr(";|(&", line[k]) == NULL){
         k--;
     }
     k++;
@@ -230,7 +228,7 @@ static int is_cd_argument(const char line[], int start){
 //Handles Tab completion for the current word under the cursor
 static void handle_tab_completion(char line[], int *len, const char shell_prompt[], int second_tab){
     int start = *len; // start from the back
-    while (start > 0 && line[start - 1] != ' '){ // grab the start index of the latest word
+    while (start > 0 && strchr(" ;|(&", line[start - 1]) == NULL){
         start--;
     }
     if (start < *len){
@@ -239,7 +237,7 @@ static void handle_tab_completion(char line[], int *len, const char shell_prompt
         while (prev >= 0 && line[prev] == ' '){
             prev--;
         }
-        if ((prev < 0 || line[prev] == ';' || line[prev] == '|' || line[prev] == '(') && (strchr(&line[start], '/') == NULL)){
+        if ((prev < 0 || strchr(";|(&", line[prev]) != NULL) && strchr(&line[start], '/') == NULL){
             char *matches[1024];
             size_t match_count = collect_path_commands(&line[start], matches, 1024);
             apply_tab_matches(line, len, start, shell_prompt, (const char * const *)matches, match_count, second_tab);
@@ -283,19 +281,19 @@ void read_command_line(char line[], char lwd[]){
     construct_shell_prompt(shell_prompt, lwd); // build shell prompt string
     printf("%s", shell_prompt);
 
-    if (isatty(STDIN_FILENO) == 0){ // check if a script is using shell or user
-        if (fgets(line, MAX_LINE, stdin) == NULL){ // use legacy method for scripts/pipes
-            if (feof(stdin)){
+    if (isatty(STDIN_FILENO) == 0){
+        size_t len = 0;
+        while (len < MAX_LINE - 1){
+            int c = read_shell_char();
+            if (c == EOF && len == 0){
                 exit(0);
             }
-            perror("fgets failed");
-            exit(1);
+            if (c == EOF || c == '\n'){
+                break;
+            }
+            line[len++] = c;
         }
-        //Remove newline (enter)
-        size_t n = strlen(line);
-        if (n > 0 && line[n - 1] == '\n'){
-            line[n - 1] = '\0';
-        }
+        line[len] = '\0';
     }else{ 
         // the user has entered a command 
         tcgetattr(STDIN_FILENO, &orig_term); // store terminal attributes before checking for arrow keys
@@ -310,7 +308,7 @@ void read_command_line(char line[], char lwd[]){
         while (1){ // loop until user enters a command
             int second_tab = last_key_was_tab;
             last_key_was_tab = 0;
-            int c = getchar();
+            int c = read_shell_char();
             if (c == EOF || c == 4){ // handle Ctrl+D or EOF
                 if (c == EOF || len == 0){
                     tcsetattr(STDIN_FILENO, TCSANOW, &orig_term); // restore previous terminal attributes
@@ -404,18 +402,6 @@ void init_lwd(char lwd[]){
     }
 }
 
-int is_cd(char line[]){
-    int i = 0; //getting rid of leading spaces
-    while (line[i] == ' ') {
-        i++;
-    }
-    if (line[i] =='c' && line[i+1] == 'd' && (line[i+2] == ' ' || line[i+2] == '\0')) {
-        return 1;
-    }else{
-        return 0;
-    }
-}
-
 void run_cd(char *args[], int argsc, char lwd[]){
     if (argsc > 2){ // cd only takes one directory
         fprintf(stderr, "cd: too many arguments\n");
@@ -467,17 +453,16 @@ void run_cd(char *args[], int argsc, char lwd[]){
     }
 }
 
-// Splits line in-place on delim only outside quotes and subshell parentheses
-static void split_top_level(char line[], char delim, char *parts[], int *count){
-    int i = 0;
+// A command list also splits on '&', which marks the preceding command as asynchronous.
+static int split_top_level(char line[], char delim, char *parts[], int background[], int *count){
     int shell_depth = 0;
     int in_single = 0;
     int in_double = 0;
 
     *count = 0;
-    parts[(*count)++] = &line[0];
+    parts[(*count)++] = line;
 
-    while (line[i] != '\0') {
+    for (int i = 0; line[i] != '\0'; i++) {
         if (line[i] == '\'' && !in_double) {
             in_single = !in_single;
         } else if (line[i] == '"' && !in_single) {
@@ -487,88 +472,80 @@ static void split_top_level(char line[], char delim, char *parts[], int *count){
                 shell_depth++;
             } else if (line[i] == ')' && shell_depth > 0) {
                 shell_depth--;
-            } else if (line[i] == delim && shell_depth == 0 && *count < MAX_ARGS - 1) {
+            } else if (shell_depth == 0 && (line[i] == delim || (background && line[i] == '&'))) {
+                if (line[i] == '&' && line[i + 1] == '&') {
+                    fprintf(stderr, "s3: '&&' is unsupported\n");
+                    return -1;
+                }
+                if (*count >= MAX_ARGS - 1) {
+                    fprintf(stderr, "s3: too many commands or pipeline stages\n");
+                    return -1;
+                }
+                if (background) {
+                    background[*count - 1] = line[i] == '&';
+                }
                 line[i] = '\0';
                 parts[(*count)++] = &line[i + 1];
             }
         }
-        i++;
     }
     parts[*count] = NULL;
+    if (background) {
+        background[*count - 1] = 0;
+    }
+    return 0;
 }
 
-void parse_batched_commands(char line[], char *batch_cmds[], int *batch_count){
-    split_top_level(line, ';', batch_cmds, batch_count);
+int parse_command_list(char line[], char *commands[], int background[], int *count){
+    return split_top_level(line, ';', commands, background, count);
 }
 
-int is_subshell(char line[]){
-    int start, end;
-    return find_subshell_bounds(line, &start, &end);
+static int find_subshell_bounds(char line[], int *start, int *end){
+    int i = (int)strspn(line, " \t");
+    if (line[i] != '('){
+        return 0;
+    }
+
+    *start = i;
+    int depth = 0;
+    int in_single = 0;
+    int in_double = 0;
+    for (; line[i] != '\0'; i++) {
+        if (line[i] == '\'' && !in_double) {
+            in_single = !in_single;
+        } else if (line[i] == '"' && !in_single) {
+            in_double = !in_double;
+        } else if (!in_single && !in_double && line[i] == '(') {
+            depth++;
+        } else if (!in_single && !in_double && line[i] == ')' && --depth == 0) {
+            *end = i;
+            return 1;
+        }
+    }
+    return 0;
 }
 
-// take subshell remvoe outer brackets then call new shell instance
-static int prepare_subshell_command(char line[], char shell_path[], char *sub_args[3], Redirection *redir){
+// A subshell executes the command between its parentheses in a new s3 process.
+static int prepare_subshell_command(char line[], char shell_path[], char *args[], Redirection *redir){
     int start, end;
     if (!find_subshell_bounds(line, &start, &end)){
         return 0;
     }
-    line[end] = '\0'; // replace closing ')' with '\0'
-    sub_args[0] = shell_path;
-    sub_args[1] = &line[start + 1];
-    sub_args[2] = NULL;
-    redir->input_file = NULL;
-    redir->output_file = NULL;
-    redir->output_type = REDIR_NONE;
-
-    char *trail_args[MAX_ARGS];
-    int trail_argsc = 0;
-    parse_command(&line[end + 1], trail_args, &trail_argsc);
-    if (trail_argsc > 0){
-        if ((parse_redirection(trail_args, &trail_argsc, redir) < 0) || (trail_argsc > 0)){
-            return -1;
-        }
+    line[end] = '\0';
+    char *trailing_args[MAX_ARGS];
+    int trailing_count;
+    parse_command(&line[end + 1], trailing_args, &trailing_count);
+    if (parse_redirection(trailing_args, &trailing_count, redir) < 0){
+        return -1;
     }
+    if (trailing_count > 0){
+        fprintf(stderr, "s3: unexpected text after subshell\n");
+        return -1;
+    }
+    args[0] = shell_path;
+    args[1] = &line[start + 1];
+    args[2] = NULL;
     return 1;
-}
-
-void launch_subshell(char line[], char shell_path[]){
-    char *sub_args[3];
-    Redirection redir;
-    if (prepare_subshell_command(line, shell_path, sub_args, &redir) == 1){
-        launch_program(sub_args, 2, &redir);
-    }
-}
-
-//check if there is a subshell and if so find its start and end
-int find_subshell_bounds(char line[], int *start, int *end){
-    int i = 0; //getting rid of leading spaces
-    while (line[i] == ' ') {
-        i++;
-    }
-
-    if (line[i] != '('){ // no subshell
-        return 0;
-    }
-    *start = i;
-    int shell_depth = 0;
-    while (line[i] != '\0') {
-        if (line[i] == '(') {
-            shell_depth++;
-        } else if (line[i] == ')') {
-            shell_depth--;
-            if (shell_depth == 0) {
-                int j = i + 1;
-                while (line[j] == ' ') j++;
-                if (line[j] != '\0' && line[j] != '>' && line[j] != '<') {
-                    return 0; // Something like "| sort" follows ')', so not a standalone subshell!
-                }
-                *end = i;
-                return 1;
-            }
-        }
-        i++;
-    }
-    return 0;
 }
 
 void expand_globs(char *args[], int *argsc, const int quoted[]){
@@ -630,47 +607,6 @@ void add_to_history(char line[]){
 // ===========================================================================
 // Advait code
 // ===========================================================================
-
-//Launch related functions
-void child(char *args[], int argsc)
-{
-    (void)argsc;
-    //Replace child process image with the target command binary
-    execvp(args[ARG_PROGNAME], args);
-    // wont reach the code below if execvp successful
-    perror("execvp");
-    _exit(EXIT_FAILURE);
-}
-
-void launch_program(char *args[], int argsc, Redirection *redir)
-{
-    if (args[ARG_PROGNAME] == NULL) {
-        return;
-    }
-    else {
-        //Handle 'exit' in parent shell so the shell itself exits
-        if (strcmp(args[ARG_PROGNAME], "exit") == 0) {
-            exit(EXIT_SUCCESS);
-        }
-    
-        int rc = fork();
-    
-        if (rc < 0) {
-            perror("fork");
-        }
-        else if (rc == 0) {
-            signal(SIGINT, SIG_DFL);  // restore default so Ctrl+C can stop the program
-            signal(SIGQUIT, SIG_DFL);
-            int redir_status = apply_redirection(redir);
-            if (redir_status < 0) {
-                _exit(EXIT_FAILURE);
-            }
-            else {
-                child(args, argsc);
-            }
-        }
-    }
-}
 
 static void reset_redirection(Redirection *redir) {
     redir->input_file = NULL;
@@ -767,130 +703,478 @@ int apply_redirection(const Redirection *redir) {
 }
 
 int parse_pipe_stages(char line[], char *pipe_stages[], int *num_stages) {
-    *num_stages = 0;
-
-    int k = 0;
-    while (line[k] == ' ') k++;
-    if (line[k] == '\0') {
+    if (line[strspn(line, " \t")] == '\0') {
+        *num_stages = 0;
         return 0;
     }
-
-    split_top_level(line, '|', pipe_stages, num_stages);
-
-    if (*num_stages > 1) {
-        for (int s = 0; s < *num_stages; s++) {
-            int idx = 0;
-            while (pipe_stages[s][idx] == ' ') idx++;
-            if (pipe_stages[s][idx] == '\0') {
-                fprintf(stderr, "shell: malformed pipeline\n");
-                return -1;
-            }
+    if (split_top_level(line, '|', pipe_stages, NULL, num_stages) < 0) {
+        return -1;
+    }
+    for (int i = 0; i < *num_stages; i++) {
+        if (pipe_stages[i][strspn(pipe_stages[i], " \t")] == '\0') {
+            fprintf(stderr, "shell: malformed pipeline\n");
+            return -1;
         }
     }
     return 0;
 }
 
-// Wires pipe descriptors and executes a single pipeline stage in the child process.
-static void run_pipeline_child(char *stage, int prev_read_fd, int pipefd[2], int is_last, char shell_path[]) {
-    if (prev_read_fd != -1) {
-        if (dup2(prev_read_fd, STDIN_FILENO) == -1) {
-            perror("connection to current stdin failed");
-            _exit(EXIT_FAILURE);
-        }
-        close(prev_read_fd);
-    }
+// Jobs own all the direct children in a pipeline.
+typedef struct {
+    pid_t pid;
+    int stopped;
+} JobProcess;
 
-    if (!is_last) {
-        if (dup2(pipefd[1], STDOUT_FILENO) == -1) {
-            perror("connection to current stdout failed");
-            _exit(EXIT_FAILURE);
-        }
-        close(pipefd[0]);
-        close(pipefd[1]);
-    }
+typedef struct Job {
+    struct Job *next;
+    unsigned int id;
+    pid_t pgid;
+    int process_count;
+    int remaining;
+    int stopped;
+    int has_terminal_modes;
+    struct termios terminal_modes;
+    JobProcess processes[MAX_ARGS];
+} Job;
 
-    char *sub_args[3];
-    Redirection stage_redir;
-    int sub_rc = prepare_subshell_command(stage, shell_path, sub_args, &stage_redir);
-    if (sub_rc < 0) {
-        _exit(EXIT_FAILURE);
-    } else if (sub_rc == 1) {
-        if (apply_redirection(&stage_redir) < 0) {
-            _exit(EXIT_FAILURE);
-        }
-        child(sub_args, 2);
-    } else {
-        char *stage_args[MAX_ARGS];
-        int stage_argsc = 0;
-        parse_command(stage, stage_args, &stage_argsc);
-        if (parse_redirection(stage_args, &stage_argsc, &stage_redir) < 0) {
-            _exit(EXIT_FAILURE);
-        }
-        if (apply_redirection(&stage_redir) < 0) {
-            _exit(EXIT_FAILURE);
-        }
-        child(stage_args, stage_argsc);
-    }
-    _exit(EXIT_FAILURE);
+static Job *jobs;
+static unsigned int next_job_id = 1;
+static int independent_jobs;
+static pid_t shell_group;
+static int terminal_fd = -1;
+static sigset_t input_mask;
+
+static void child_changed(int signo) {
+    // Wake pselect. The shell updates the job table outside the handler.
+    (void)signo;
 }
 
-int launch_pipeline_stages(char *pipe_stages[], int num_stages, char shell_path[]) {
-    int prev_read_fd = -1;
-    int pipefd[2];
-    pid_t pids[MAX_ARGS];
-    int launched = 0;
-    int error = 0;
+void init_job_control(int top_level) {
+    sigset_t child_signal;
+    sigemptyset(&child_signal);
+    sigaddset(&child_signal, SIGCHLD);
 
-    for (int i = 0; i < num_stages; i++) {
-        int is_last = (i == num_stages - 1);
+    struct sigaction action = {0};
+    action.sa_handler = child_changed;
+    sigemptyset(&action.sa_mask);
+    if (sigprocmask(SIG_BLOCK, &child_signal, &input_mask) < 0 ||
+        sigaction(SIGCHLD, &action, NULL) < 0) {
+        perror("s3: job control setup");
+        exit(EXIT_FAILURE);
+    }
+    sigdelset(&input_mask, SIGCHLD);
 
-        if (!is_last && pipe(pipefd) == -1) {
-            perror("pipe failed");
-            error = -1;
-            break;
+    independent_jobs = top_level;
+    if (!top_level) {
+        // An executing subshell shares its enclosing job's process group.
+        return;
+    }
+
+    signal(SIGINT, SIG_IGN);
+    signal(SIGQUIT, SIG_IGN);
+    pid_t foreground_group = tcgetpgrp(STDIN_FILENO);
+    if (foreground_group < 0) {
+        return;
+    }
+
+    signal(SIGTTIN, SIG_DFL);
+    while (foreground_group != getpgrp()) {
+        if (kill(getpid(), SIGTTIN) < 0 ||
+            (foreground_group = tcgetpgrp(STDIN_FILENO)) < 0) {
+            perror("s3: wait for terminal");
+            exit(EXIT_FAILURE);
         }
+    }
+    signal(SIGTSTP, SIG_IGN);
+    signal(SIGTTIN, SIG_IGN);
+    signal(SIGTTOU, SIG_IGN);
 
-        int rc = fork();
-        if (rc == 0) {
-            signal(SIGINT, SIG_DFL);  // restore default so Ctrl+C can stop the program
-            signal(SIGQUIT, SIG_DFL);
-            run_pipeline_child(pipe_stages[i], prev_read_fd, pipefd, is_last, shell_path);
-        } else if (rc > 0) {
-            pids[launched++] = rc;
-            if (prev_read_fd != -1) {
-                close(prev_read_fd);
+    shell_group = getpid();
+    if ((getpgrp() != shell_group && setpgid(0, shell_group) < 0) ||
+        tcsetpgrp(STDIN_FILENO, shell_group) < 0) {
+        perror("s3: take terminal");
+        exit(EXIT_FAILURE);
+    }
+    terminal_fd = STDIN_FILENO;
+}
+
+static void record_child_status(pid_t pid, int status) {
+    for (Job *job = jobs; job != NULL; job = job->next) {
+        for (int i = 0; i < job->process_count; i++) {
+            JobProcess *process = &job->processes[i];
+            if (process->pid != pid) {
+                continue;
             }
-            if (!is_last) {
-                close(pipefd[1]);
-                prev_read_fd = pipefd[0];
-            } else {
-                prev_read_fd = -1;
+
+            int stopped = WIFSTOPPED(status);
+            job->stopped += stopped - process->stopped;
+            process->stopped = stopped;
+            if (WIFEXITED(status) || WIFSIGNALED(status)) {
+                process->pid = 0;
+                job->remaining--;
             }
+            return;
+        }
+    }
+}
+
+static void discard_finished_jobs(void) {
+    Job **link = &jobs;
+    while (*link != NULL) {
+        Job *job = *link;
+        if (job->remaining == 0) {
+            *link = job->next;
+            free(job);
         } else {
-            perror("fork");
-            if (!is_last) {
-                close(pipefd[0]);
-                close(pipefd[1]);
+            link = &job->next;
+        }
+    }
+}
+
+static void reap_background_jobs(void) {
+    int status;
+    pid_t pid;
+    while ((pid = waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED)) > 0) {
+        record_child_status(pid, status);
+    }
+    discard_finished_jobs();
+}
+
+static int read_shell_char(void) {
+    fflush(stdout);
+    for (;;) {
+        reap_background_jobs();
+
+        fd_set input;
+        FD_ZERO(&input);
+        FD_SET(STDIN_FILENO, &input);
+        // Unblock SIGCHLD atomically with waiting so an idle prompt can reap jobs.
+        if (pselect(STDIN_FILENO + 1, &input, NULL, NULL, NULL, &input_mask) > 0) {
+            unsigned char c;
+            ssize_t n = read(STDIN_FILENO, &c, 1);
+            if (n == 1) {
+                return c;
             }
-            error = -1;
+            if (n == 0) {
+                return EOF;
+            }
+        }
+        if (errno != EINTR) {
+            perror("s3: read command");
+            if (isatty(STDIN_FILENO)) {
+                tcsetattr(STDIN_FILENO, TCSANOW, &orig_term);
+            }
+            exit(EXIT_FAILURE);
+        }
+    }
+}
+
+static void wait_for_job(Job *job) {
+    int options = job->pgid > 0 ? WUNTRACED | WCONTINUED : 0;
+    while (job->remaining > job->stopped) {
+        int status;
+        pid_t pid = waitpid(-1, &status, options);
+        if (pid > 0) {
+            record_child_status(pid, status);
+        } else if (errno != EINTR) {
+            perror("s3: waitpid");
             break;
         }
     }
+}
 
-    if (error == -1) {
-        if (prev_read_fd != -1) {
+static int continue_job(Job *job) {
+    if (kill(-job->pgid, SIGCONT) < 0) {
+        return -1;
+    }
+    for (int i = 0; i < job->process_count; i++) {
+        job->processes[i].stopped = 0;
+    }
+    job->stopped = 0;
+    return 0;
+}
+
+static void kill_unlaunched_job(Job *job) {
+    // The launch pipe still holds the children, so none has started executing.
+    for (int i = 0; i < job->process_count; i++) {
+        kill(job->processes[i].pid, SIGKILL);
+    }
+}
+
+static void foreground_job(Job *job, int launch_fd) {
+    struct termios shell_modes;
+    int saved_modes = 0;
+
+    if (terminal_fd >= 0) {
+        saved_modes = tcgetattr(terminal_fd, &shell_modes) == 0;
+        if (tcsetpgrp(terminal_fd, job->pgid) < 0) {
+            perror("s3: give terminal to job");
+            if (launch_fd >= 0) {
+                kill_unlaunched_job(job);
+                close(launch_fd);
+                wait_for_job(job);
+            }
+            reap_background_jobs();
+            return;
+        }
+    }
+
+    if (launch_fd >= 0) {
+        close(launch_fd);
+    } else {
+        if (terminal_fd >= 0 && job->has_terminal_modes) {
+            tcsetattr(terminal_fd, TCSADRAIN, &job->terminal_modes);
+        }
+        if (continue_job(job) < 0 && errno != ESRCH) {
+            perror("fg: continue job");
+        }
+    }
+
+    wait_for_job(job);
+
+    if (terminal_fd >= 0) {
+        if (tcsetpgrp(terminal_fd, shell_group) < 0) {
+            perror("s3: reclaim terminal");
+        }
+        if (job->remaining > 0) {
+            job->has_terminal_modes = tcgetattr(terminal_fd, &job->terminal_modes) == 0;
+        }
+        if (saved_modes) {
+            tcsetattr(terminal_fd, TCSADRAIN, &shell_modes);
+        }
+    }
+
+    if (job->remaining > 0) {
+        if (job->id == 0) {
+            job->id = next_job_id++;
+        }
+        printf("[%u] Stopped\n", job->id);
+    }
+    discard_finished_jobs();
+}
+
+static void run_job_builtin(char *args[], int argsc) {
+    const char *name = args[0];
+    int foreground = strcmp(name, "fg") == 0;
+    unsigned long id = 0;
+    if (argsc == 2) {
+        const char *digits = args[1][0] == '%' ? args[1] + 1 : args[1];
+        if (digits[0] != '\0' && digits[strspn(digits, "0123456789")] == '\0') {
+            id = strtoul(digits, NULL, 10);
+        }
+    }
+    if (argsc > 2 || (argsc == 2 && (id == 0 || id > UINT_MAX))) {
+        fprintf(stderr, "%s: usage: %s [%%job-id]\n", name, name);
+        return;
+    }
+
+    reap_background_jobs();
+    Job *selected = NULL;
+    for (Job *job = jobs; job != NULL; job = job->next) {
+        if (id != 0 && job->id == id) {
+            selected = job;
+            break;
+        }
+        if (id == 0 && (foreground || job->stopped > 0) &&
+            (selected == NULL || job->id > selected->id)) {
+            selected = job;
+        }
+    }
+    if (selected == NULL) {
+        fprintf(stderr, "%s: no matching %sjob\n", name, !foreground && id == 0 ? "stopped " : "");
+    } else if (foreground) {
+        foreground_job(selected, -1);
+    } else if (selected->stopped == 0) {
+        fprintf(stderr, "bg: job is already running\n");
+    } else if (continue_job(selected) < 0) {
+        perror("bg: continue job");
+    } else {
+        printf("[%u] Running\n", selected->id);
+    }
+}
+
+static int run_builtin(char *args[], int argsc, char lwd[], int in_shell) {
+    if (strcmp(args[0], "cd") == 0) {
+        run_cd(args, argsc, lwd);
+        return 1;
+    }
+    if (strcmp(args[0], "exit") == 0) {
+        if (in_shell) {
+            exit(EXIT_SUCCESS);
+        }
+        _exit(EXIT_SUCCESS);
+    }
+    if (strcmp(args[0], "fg") != 0 && strcmp(args[0], "bg") != 0) {
+        return 0;
+    }
+    if (in_shell && independent_jobs) {
+        run_job_builtin(args, argsc);
+    } else {
+        fprintf(stderr, "%s: job control requires the main shell\n", args[0]);
+    }
+    return 1;
+}
+
+static int prepare_stage(char *stage, char shell_path[], char *args[], int *argsc, Redirection *redir) {
+    int subshell = prepare_subshell_command(stage, shell_path, args, redir);
+    if (subshell == 0) {
+        parse_command(stage, args, argsc);
+        return parse_redirection(args, argsc, redir);
+    }
+    *argsc = 2;
+    return subshell;
+}
+
+static void setup_child(int own_group, pid_t pgid, int launch_pipe[2]) {
+    close(launch_pipe[1]);
+    if (own_group && setpgid(0, pgid) < 0) {
+        perror("s3: set child process group");
+        _exit(EXIT_FAILURE);
+    }
+    signal(SIGINT, SIG_DFL);
+    signal(SIGQUIT, SIG_DFL);
+    signal(SIGTSTP, SIG_DFL);
+    signal(SIGTTIN, SIG_DFL);
+    signal(SIGTTOU, SIG_DFL);
+    sigprocmask(SIG_SETMASK, &input_mask, NULL);
+
+    // The parent releases all stages after forming the group and handing off the tty.
+    char ignored;
+    ssize_t n;
+    do {
+        n = read(launch_pipe[0], &ignored, 1);
+    } while (n < 0 && errno == EINTR);
+    close(launch_pipe[0]);
+    if (n < 0) {
+        _exit(EXIT_FAILURE);
+    }
+}
+
+static void redirect_child_fd(int fd, int target) {
+    if (fd == target) {
+        return;
+    }
+    if (dup2(fd, target) < 0) {
+        perror("s3: connect child stream");
+        _exit(EXIT_FAILURE);
+    }
+    close(fd);
+}
+
+void execute_job(char *stages[], int num_stages, int background, char shell_path[], char lwd[]) {
+    char *args[MAX_ARGS];
+    int argsc;
+    Redirection redir;
+    if (num_stages == 1) {
+        if (prepare_stage(stages[0], shell_path, args, &argsc, &redir) < 0 || argsc == 0) {
+            return;
+        }
+        if (!background && run_builtin(args, argsc, lwd, 1)) {
+            return;
+        }
+    }
+
+    Job *job = calloc(1, sizeof(*job));
+    if (job == NULL) {
+        perror("s3: allocate job");
+        return;
+    }
+    int launch_pipe[2];
+    if (pipe(launch_pipe) < 0) {
+        perror("s3: create launch pipe");
+        free(job);
+        return;
+    }
+    job->next = jobs;
+    jobs = job;
+
+    int own_group = independent_jobs && (terminal_fd >= 0 || background);
+    int prev_read_fd = -1;
+    for (int i = 0; i < num_stages; i++) {
+        int next_pipe[2] = {-1, -1};
+        int is_last = i == num_stages - 1;
+        if (!is_last && pipe(next_pipe) < 0) {
+            perror("s3: create pipeline");
+            break;
+        }
+
+        pid_t pid = fork();
+        if (pid == 0) {
+            setup_child(own_group, job->pgid, launch_pipe);
+            if (prev_read_fd >= 0) {
+                redirect_child_fd(prev_read_fd, STDIN_FILENO);
+            } else if (background && terminal_fd < 0) {
+                int null_fd = open("/dev/null", O_RDONLY);
+                if (null_fd < 0) {
+                    perror("s3: open /dev/null");
+                    _exit(EXIT_FAILURE);
+                }
+                redirect_child_fd(null_fd, STDIN_FILENO);
+            }
+            if (!is_last) {
+                close(next_pipe[0]);
+                redirect_child_fd(next_pipe[1], STDOUT_FILENO);
+            }
+            if (num_stages > 1 &&
+                (prepare_stage(stages[i], shell_path, args, &argsc, &redir) < 0 || argsc == 0)) {
+                _exit(EXIT_FAILURE);
+            }
+            if (apply_redirection(&redir) < 0) {
+                _exit(EXIT_FAILURE);
+            }
+            if (run_builtin(args, argsc, lwd, 0)) {
+                _exit(EXIT_SUCCESS);
+            }
+            execvp(args[0], args);
+            perror("execvp");
+            _exit(EXIT_FAILURE);
+        }
+
+        if (prev_read_fd >= 0) {
             close(prev_read_fd);
         }
-        for (int j = 0; j < launched; j++) {
-            kill(pids[j], SIGTERM);
+        if (!is_last) {
+            close(next_pipe[1]);
+        }
+        prev_read_fd = next_pipe[0];
+
+        if (pid < 0) {
+            perror("s3: fork");
+            break;
+        }
+        job->processes[job->process_count++].pid = pid;
+        job->remaining++;
+        if (own_group) {
+            if (job->pgid == 0) {
+                job->pgid = pid;
+            }
+            if (setpgid(pid, job->pgid) < 0) {
+                perror("s3: set job process group");
+                break;
+            }
+        }
+        if (is_last) {
+            close(launch_pipe[0]);
+            if (background) {
+                if (own_group) {
+                    job->id = next_job_id++;
+                    printf("[%u] %ld\n", job->id, (long)job->pgid);
+                    fflush(stdout);
+                }
+                close(launch_pipe[1]);
+            } else {
+                foreground_job(job, launch_pipe[1]);
+            }
+            return;
         }
     }
 
-    for (int i = 0; i < launched; i++) {
-        if (waitpid(pids[i], NULL, 0) == -1) {
-            perror("waitpid");
-        }
+    if (prev_read_fd >= 0) {
+        close(prev_read_fd);
     }
-
-    return error;
+    kill_unlaunched_job(job);
+    close(launch_pipe[0]);
+    close(launch_pipe[1]);
+    wait_for_job(job);
+    discard_finished_jobs();
 }

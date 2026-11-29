@@ -49,15 +49,6 @@ typedef struct {
 
 
 
-//With inline functions, the compiler replaces the function call 
-//with the actual function code;
-//inline improves speed and readability; meant for short functions (a few lines).
-//the static here avoids linker errors from multiple definitions (needed with inline).
-static inline void reap()
-{
-    wait(NULL);
-}
-
 //Shell I/O and related functions (add more as appropriate)
 void read_command_line(char line[], char lwd[]);
 void construct_shell_prompt(char shell_prompt[], char lwd[]);
@@ -70,23 +61,11 @@ void parse_command(char line[], char *args[], int *argsc);
 // Initializes lwd with the starting current working directory (using getcwd)
 void init_lwd(char lwd[]);
 
-// Returns 1 (true) if the command line is a 'cd' command, 0 (false) otherwise
-int is_cd(char line[]);
-
 // Executes the 'cd' built-in command and updates lwd
 void run_cd(char *args[], int argsc, char lwd[]);
 
-// Splits multi-command statements on top-level ';' for sequential execution 
-void parse_batched_commands(char line[], char *batch_cmds[], int *batch_count);
-
-// checking if a subshell is needed
-int is_subshell(char line[]); // like is_cd() returns 1 if the command batch is a subshell (...)
-
-// launches a child s3 shell process to execute a subshell command
-void launch_subshell(char line[], char shell_path[]);
-
-// helper function to find parenthesis in command
-int find_subshell_bounds(char line[], int *start, int *end);
+// Splits the command list on top-level ';' and '&', recording background jobs.
+int parse_command_list(char line[], char *commands[], int background[], int *count);
 
 // helper function for expanding glob wildcard inputs (* and ?); tokens with quoted[i] set are left literal
 void expand_globs(char *args[], int *argsc, const int quoted[]);
@@ -97,17 +76,11 @@ void add_to_history(char line[]);
 // Advait code 
 // ===========================================================================
 
-//Child functions
-void child(char *args[], int argsc);
-
-//Program launching functions
-void launch_program(char *args[], int argsc, Redirection *redir);
-
-
 int parse_redirection(char *args[], int *argsc, Redirection *redir);
 int apply_redirection(const Redirection *redir);
 
 int parse_pipe_stages(char line[], char *pipe_stages[], int *num_stages);
-int launch_pipeline_stages(char *pipe_stages[], int num_stages, char shell_path[]);
+void init_job_control(int top_level);
+void execute_job(char *stages[], int num_stages, int background, char shell_path[], char lwd[]);
 
 #endif

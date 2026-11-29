@@ -17,7 +17,8 @@ This repository contains the implementation of **`s3` (Software Systems Shell)**
 │       └── phrases.txt     # Sample text file for testing shell commands
 ├── testing/                # Automated regression & verification test suites
 │   ├── test_sec0_to_7.sh   # Master automated test suite (Sections 0–7, 66 tests)
-│   └── test_sec8_globbing.sh # Section 8 Stretch Goals test suite (Globbing, Redirection & Usability, 48 tests)
+│   ├── test_sec8_globbing.sh # Globbing, redirection, and usability (48 tests)
+│   └── test_job_control.py  # Background execution and interactive job control
 ├── images/                 # Screenshots used in this README
 │   ├── custom_prompt.png
 │   └── tab_completition.png
@@ -42,7 +43,8 @@ From the repository root:
 
 ```bash
 ./testing/test_sec0_to_7.sh     # Runs all 66 tests covering Sections 0–7 (Core 70%)
-./testing/test_sec8_globbing.sh # Runs all 48 tests covering Section 8 Stretch Goals
+./testing/test_sec8_globbing.sh # Runs 48 Section 8 regression tests
+python3 testing/test_job_control.py
 ```
 
 ---
@@ -63,6 +65,7 @@ From the repository root:
 - Custom prompts
 - Tab completion for commands and files
 - Signal handling (Ctrl+C / Ctrl+\)
+- Background jobs and foreground/background control
 
 --- 
 # How Stretch Goals work
@@ -174,11 +177,8 @@ E.g. `cd` Tab beeps, because `cd`, `cd-drive`, `cd-info`... all share only `cd`.
 
 #### Signal handling `(Ctrl+C / Ctrl+\)`
 
-Like in a normal shell using Ctrl+C should only terminate the program running not the shell itself using signal()
-
-- In `main` the shell ignores Ctrl+C and Ctrl+\ with `signal(SIGINT, SIG_IGN)` and `signal(SIGQUIT, SIG_IGN)`.
-- After `fork()`, every child sets them back to `SIG_DFL` before `execvp`. This is needed because a signal that is ignored stays ignored after `execvp`, so without it Ctrl+C couldn't stop `sleep 10` either.
-- Subshells don't need anything extra since the child `s3` runs the same `main`, so it ignores the signals while the programs it starts don't.
+- The main shell ignores Ctrl+C and Ctrl+\.
+- Child processes restore the default dispositions before executing a command. Subshells and their descendants share the job's process group, so terminal signals reach them together.
 
 While the user is typing, the terminal is in raw mode for history and tab completion. `ISIG` is turned off as well, so Ctrl+C doesn't send a signal but arrives as the byte `3`. The shell then prints `^C`, throws away the typed line and shows a fresh prompt like Bash. Other control keys like Ctrl+\ or Ctrl+Z are ignored instead of being added to the line.
 
@@ -189,11 +189,26 @@ While the user is typing, the terminal is in raw mode for history and tab comple
 | `(sleep 10)` then Ctrl+\ | subshell stops, shell keeps running |
 | `echo half typed` then Ctrl+C | line thrown away, fresh prompt |
 
+#### Job control
+
+Job control allows the user to run a command, pipeline, or subshell in the background with `&`, for example `sleep 30 | cat &`. The shell prints `[job-id] pgid` and is ready for the next command. In a foreground job, Ctrl+Z stops the job and returns the prompt.
+
+- `fg` brings the latest job to the foreground and resumes it if stopped.
+- `bg` resumes the latest stopped job in the background.
+- `fg %2` and `bg %2` select job 2 explicitly.
+
+When the shell has a controlling terminal, `setpgid()` puts every stage of a job in the same process group, so Ctrl+Z and Ctrl+C reach the whole pipeline.
+A separate launch pipe holds the children until the group is ready and, for a foreground job, the shell has handed over the terminal with `tcsetpgrp()`. This keeps a command such as `cat` from trying to read the terminal too early.
+The shell uses `waitpid()` to track each child and takes back the terminal once every stage of the job has stopped or exited.
+`fg` hands the terminal back to the job and restores any saved terminal settings before sending `SIGCONT`.
+`bg` sends the same signal while the shell can keep the terminal.
+When prompted, a `SIGCHLD` notification wakes `pselect()` so the shell can collect finished background processes even while waiting for keyboard inputs (a child status change wakes the shell even when nobody is typing). If there is no controlling terminal, background jobs default to `/dev/null` for standard input (unless the command redirects it).
+
 ---
 # Design Decisions
 
 #### Why `cd` runs in the shell itself
-Every process has its own current directory. If `cd` ran in a forked child like other commands, only the child would move and then exit, so the shell would stay where it was. So `cd` is detected with `is_cd` and run by `run_cd` in the shell process, before any `fork`. `run_cd` also saves the old directory into `lwd` so `cd -` can go back.
+Every process has its own current directory. A standalone foreground `cd` runs with `run_cd` in the shell process so it affects subsequent commands. A `cd` within a pipeline or background job changes only the child process. `run_cd` also saves the old directory into `lwd` so `cd -` can go back.
 
 #### How subshells work
 For `( ... )` the shell doesn't parse the inside itself. It starts a new copy of `s3` and passes the text inside the brackets as `argv[1]`. When `s3` starts with an argument, it runs that one command line and exits. Because the copy is a separate process, a `cd` inside the brackets can't change the parent shell's directory. Nested subshells work the same way: each level of brackets starts another `s3`.
@@ -214,8 +229,6 @@ At startup `realpath(argv[0])` saves the full path of the running `s3`. Without 
 | No variable expansion | `echo $HOME` | prints `$HOME` literally |
 | No stderr redirection | `ls nosuch 2> err.txt` | `2` is passed to `ls` as an argument |
 | Heredocs (`<<`) not supported | `cat << EOF` | read as two `<` operators |
-| Brackets inside quotes are counted | `(echo ")")` | subshell is split at the quoted `)` and fails |
-| No background jobs | `sleep 5 &` | `&` is passed to the program as an argument |
 | Only one redirection per direction | `ls > a > b` | rejected with an error |
 | No left/right arrow editing | ← / → | ignored; only Backspace edits the line |
 | History is not saved | restart `s3` | history starts empty each session |
@@ -226,7 +239,7 @@ At startup `realpath(argv[0])` saves the full path of the running `s3`. Without 
 | Team Member | Areas |
 |---|---|
 | **Both** | Section 1 basic command execution (pair programmed) |
-| **Advait** | combined redirection (`<`, `>`, `>>`), pipes of any length, subshells inside pipelines, process-management tests |
+| **Advait** | combined redirection (`<`, `>`, `>>`), pipes of any length, subshells inside pipelines, job control, process-management tests |
 | **Srivathsan** | `cd` and prompt, batched commands (`;`), subshells and nesting, globbing, history, tab completion, custom prompt, signal handling |
 
 See [TASKS.md](TASKS.md) for the full task-by-task breakdown.
