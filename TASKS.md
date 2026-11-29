@@ -131,11 +131,21 @@
 ## Sprint 4: Section 8 — Stretch Goals, Polish & Submission
 
 ### Candidate Stretch Goals (Select 1–2+ as a Pair)
-- [ ] **Combined Input & Output Redirection (Advait - Person 1):** Support `<` and `>`/`>>` in the same command (e.g. `sort < txt/phrases.txt > txt/sorted_output.txt`)
+- [x] **Combined Input & Output Redirection (Advait - Person 1):** Support `<` and `>`/`>>` in the same command (e.g. `sort < txt/phrases.txt > txt/sorted_output.txt`)
 - [x] **Wildcard Globbing (Srivathsan - Person 2):** Expand `*` and `?` filename patterns in command arguments
-- [ ] **Job Control (Advait - Person 1):** Background execution (`&`) and `fg` / `bg` built-ins
+  - [x] Quoted patterns (`"*.c"`, `'*'`) are left unexpanded, like Bash
 - [x] **Usability Enhancements (Srivathsan - Person 2):** Command history, tab completion, or enhanced custom prompt
-- [ ] **Stream Routing:** `tee`-like multi-output syntax
+  - [x] Ring-buffered command history (last 100 commands) with Up/Down arrows
+  - [x] Enhanced custom prompt (`user@host`, `~` shortening, ANSI colours)
+  - [x] Tab completion fills in the common prefix of all matches
+  - [x] First Tab beeps when nothing can be added; second Tab lists matches (asks before showing more than 100)
+  - [x] Command completion searches `$PATH` instead of a fixed list (sorted, duplicates removed)
+  - [x] Tab after `cd` only offers directories (`cd t<TAB>` -> `cd txt/`)
+  - [x] `cd ~` / `cd ~/<dir>` expand `~` to `$HOME`, and `cd` rejects extra arguments
+- [x] **Signal Handling (Srivathsan - Person 2):** Ctrl+C / Ctrl+\ stop the running program but not the shell
+  - [x] Shell ignores `SIGINT`/`SIGQUIT`; children reset them to `SIG_DFL` before `execvp`
+  - [x] Ctrl+C while typing discards the line and shows a fresh prompt; other control keys are ignored
+- [ ] **Job Control (Advait - Person 1):** Background execution (`&`) and `fg` / `bg` built-ins
 
 ### Final Code Quality & Submission Checklist (Both)
 - [x] Compile with `gcc -Wall -Wextra -g *.c -o s3` and resolve all compiler warnings

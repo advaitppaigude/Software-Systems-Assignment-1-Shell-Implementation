@@ -193,6 +193,57 @@ else
     fail "Large glob expansion failed (rc=$RC_GLOB_LARGE)"
 fi
 
+# Test 13: Double-quoted pattern is NOT expanded ('echo "*.c"' -> '*.c')
+OUT_DQ_GLOB=$(run_s3_raw 'echo "*.c"\nexit' | strip_prompts)
+if [[ "$OUT_DQ_GLOB" == "*.c" ]]; then
+    pass "Double-quoted pattern stays literal ('echo \"*.c\"' -> '*.c')"
+else
+    fail "Double-quoted pattern was expanded" "Expected: '*.c', Got: '$OUT_DQ_GLOB'"
+fi
+
+# Test 14: Single-quoted pattern is NOT expanded ("echo 's3.?'" -> 's3.?')
+OUT_SQ_GLOB=$(run_s3_raw "echo 's3.?'\nexit" | strip_prompts)
+if [[ "$OUT_SQ_GLOB" == "s3.?" ]]; then
+    pass "Single-quoted pattern stays literal (\"echo 's3.?'\" -> 's3.?')"
+else
+    fail "Single-quoted pattern was expanded" "Expected: 's3.?', Got: '$OUT_SQ_GLOB'"
+fi
+
+# Test 15: Quoted pattern passed through to a program ('find . -name "*.c"') matches bash
+OUT_FIND_GLOB=$(run_s3_raw 'find . -name "*.c"\nexit' | strip_prompts | sort)
+EXPECTED_FIND_GLOB=$(cd "$SRC_DIR" && find . -name "*.c" | sort)
+if [[ "$OUT_FIND_GLOB" == "$EXPECTED_FIND_GLOB" ]]; then
+    pass "Quoted pattern reaches program unexpanded ('find . -name \"*.c\"')"
+else
+    fail "'find . -name \"*.c\"' failed" "Expected:\n$EXPECTED_FIND_GLOB\nGot:\n$OUT_FIND_GLOB"
+fi
+
+# Test 16: Quoted and unquoted patterns in the same command ('echo "*.h" *.h')
+OUT_MIXED_GLOB=$(run_s3_raw 'echo "*.h" *.h\nexit' | strip_prompts)
+EXPECTED_MIXED_GLOB="*.h $(cd "$SRC_DIR" && bash -c 'echo *.h')"
+if [[ "$OUT_MIXED_GLOB" == "$EXPECTED_MIXED_GLOB" ]]; then
+    pass "Mixed quoted/unquoted patterns ('echo \"*.h\" *.h' -> '$EXPECTED_MIXED_GLOB')"
+else
+    fail "Mixed quoted/unquoted patterns failed" "Expected: '$EXPECTED_MIXED_GLOB', Got: '$OUT_MIXED_GLOB'"
+fi
+
+# Test 17: 'cd' with too many arguments is rejected and the directory does not change
+OUT_CD_MANY=$(run_s3_raw "cd txt extra\npwd\nexit" 2>&1 | strip_prompts)
+if [[ "$OUT_CD_MANY" == *"cd: too many arguments"* && "$OUT_CD_MANY" == *"$SRC_DIR" && "$OUT_CD_MANY" != *"$SRC_DIR/txt"* ]]; then
+    pass "'cd txt extra' is rejected with 'too many arguments' and stays in place"
+else
+    fail "'cd' with too many arguments failed" "Got: '$OUT_CD_MANY'"
+fi
+
+# Test 18: '~' expansion in cd ('cd ~' and 'cd ~/<dir>')
+OUT_CD_TILDE=$(run_s3_raw "cd ~\npwd\ncd ~/.\npwd\nexit" 2>&1 | strip_prompts)
+EXPECTED_CD_TILDE="$HOME"$'\n'"$HOME"
+if [[ "$OUT_CD_TILDE" == "$EXPECTED_CD_TILDE" ]]; then
+    pass "'cd ~' and 'cd ~/.' expand '~' to \$HOME"
+else
+    fail "'cd ~' expansion failed" "Expected:\n$EXPECTED_CD_TILDE\nGot:\n$OUT_CD_TILDE"
+fi
+
 # ==============================================================================
 # 5. Usability Enhancements: Enhanced Custom Prompt
 # ==============================================================================
@@ -393,6 +444,106 @@ else
     fail "Backspace editing failed" "$HISTORY_PTY_OUT"
 fi
 
+RING_PTY_OUT=$(python3 - "$SRC_DIR" << 'EOF'
+import os, sys, pty, time, select, subprocess
+
+src_dir = sys.argv[1]
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    [os.path.join(src_dir, "s3")],
+    cwd=src_dir,
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    close_fds=True
+)
+os.close(slave)
+
+PROMPT_MARKER = "s3]$\x1b[0m "
+
+def read_until_prompt(timeout=2.0):
+    buf = ""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        r, _, _ = select.select([master], [], [], 0.05)
+        if not r:
+            if PROMPT_MARKER in buf:
+                break
+            continue
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk.decode(errors="replace")
+        if PROMPT_MARKER in buf:
+            break
+    return buf
+
+def drain(wait=0.08):
+    time.sleep(wait)
+    chunks = []
+    while True:
+        r, _, _ = select.select([master], [], [], 0.03)
+        if not r:
+            break
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        chunks.append(chunk.decode(errors="replace"))
+    return "".join(chunks)
+
+# Drain initial prompt
+read_until_prompt()
+
+# Submit 105 commands (MAX_HISTORY=100, so ring_1..ring_5 should be evicted)
+for i in range(1, 106):
+    os.write(master, f"echo ring_{i}\n".encode())
+    read_until_prompt()
+
+# 1. Press Up once -> should show newest command 'echo ring_105'
+os.write(master, b"\x1b[A")
+up_newest = drain()
+
+# 2. Press Up 99 more times -> should reach oldest retained command 'echo ring_6'
+for _ in range(99):
+    os.write(master, b"\x1b[A")
+up_oldest = drain()
+
+# 3. Press Up 5 more times -> must clamp at 'echo ring_6' (ring_1..ring_5 evicted)
+os.write(master, b"\x1b[A" * 5)
+up_clamped = drain()
+
+# 4. Press Down once -> should move forward to 'echo ring_7', then execute it
+os.write(master, b"\x1b[B")
+down_next = drain()
+os.write(master, b"\n")
+exec_out = read_until_prompt()
+
+os.write(master, b"exit\n")
+proc.wait(timeout=2)
+os.close(master)
+
+print("RING_NEWEST_OK=" + str(up_newest.endswith("echo ring_105")))
+print("RING_OLDEST_OK=" + str(up_oldest.endswith("echo ring_6")))
+print("RING_CLAMP_OK=" + str(up_clamped == ""))
+print("RING_DOWN_OK=" + str(down_next.endswith("echo ring_7") and "ring_7" in exec_out))
+EOF
+)
+
+if grep -q "RING_NEWEST_OK=True" <<< "$RING_PTY_OUT" && \
+   grep -q "RING_OLDEST_OK=True" <<< "$RING_PTY_OUT" && \
+   grep -q "RING_CLAMP_OK=True" <<< "$RING_PTY_OUT" && \
+   grep -q "RING_DOWN_OK=True" <<< "$RING_PTY_OUT"; then
+    pass "History ring buffer (>100 commands) evicts oldest entries (#1-#5) and retains latest 100 (#6-#105)"
+else
+    fail "History ring buffer wraparound failed" "$RING_PTY_OUT"
+fi
+
 # ==============================================================================
 # 7. Usability Enhancements: Interactive Tab Completion
 # ==============================================================================
@@ -441,21 +592,36 @@ out_single_tab = send_and_read(b"wc -l txt/ph\t\n")
 out_tab_hist = send_and_read(b"\x1b[A")
 send_and_read(b"\n")
 
-# 3. Multi-match Tab completion: 'echo s3.\t' -> lists 's3.c s3.h ', redraws prompt + 'echo s3.', then type 'c\n'
-out_multi_tab = send_and_read(b"echo s3.\t")
+# 3. Multi-match Tab completion: first Tab on 'echo s3.' only beeps (no list); second Tab lists 's3.c s3.h ',
+#    redraws prompt + 'echo s3.', then type 'c\n'
+out_first_tab = send_and_read(b"echo s3.\t")
+out_multi_tab = send_and_read(b"\t")
 out_multi_finish = send_and_read(b"c\n")
 
-# 4. Single-match command Tab completion at start of line: 'who\t\n' -> completes to 'whoami'
-out_cmd_single = send_and_read(b"who\t\n")
+# 3b. Common-prefix completion: 'echo s\t' fills in the shared prefix 's3' of s3.c, s3.h and s3main.c
+out_prefix_tab = send_and_read(b"echo s\t\n")
 
-# 5. Multi-match command Tab completion: 'c\t' -> lists 'cal cat cd chmod clear cp ' and redraws 'c'
-out_cmd_multi = send_and_read(b"c\t")
+# 4. Single-match command Tab completion at start of line: 'whoa\t\n' -> completes to 'whoami'
+out_cmd_single = send_and_read(b"whoa\t\n")
+
+# 5. Multi-match command Tab completion: 'who\t\t' -> lists both 'who' and 'whoami' (found on $PATH) and redraws 'who'
+out_cmd_multi = send_and_read(b"who\t\t")
 send_and_read(b"\x7f\n")
 
 # 6. Command Tab completion after ';', '|', and '('
-out_cmd_semi = send_and_read(b"echo hi ; who\t\n")
-out_cmd_pipe = send_and_read(b"echo pipe_ok | gr\t pipe_ok\n")
-out_cmd_paren = send_and_read(b"( who\t)\n")
+out_cmd_semi = send_and_read(b"echo hi ; whoa\t\n")
+out_cmd_pipe = send_and_read(b"echo pipe_ok | whoa\t\n")
+out_cmd_paren = send_and_read(b"( whoa\t)\n")
+
+# 6b. $PATH search: 'printen\t' completes to 'printenv', which was never in the old fixed command list
+out_cmd_path = send_and_read(b"printen\t HOME\n")
+
+# 6c. Tab after 'cd' only offers directories: 'cd s\t' offers nothing (s3.c etc. are files), 'cd t\t' -> 'cd txt/'
+out_cd_files = send_and_read(b"cd s\t\t")
+send_and_read(b"\x03")
+out_cd_dir = send_and_read(b"cd t\t\n")
+out_cd_pwd = send_and_read(b"pwd\n")
+send_and_read(b"cd ..\n")
 
 # 7. Ctrl+D on non-empty line is ignored; Ctrl+D on empty line exits cleanly (rc=0)
 out_ctrld_nonempty = send_and_read(b"echo still_here\x04\n")
@@ -466,12 +632,16 @@ os.close(master)
 whoami_expected = subprocess.check_output(["whoami"], text=True).strip()
 print("SINGLE_TAB_OK=" + str("200 txt/phrases.txt" in out_single_tab))
 print("TAB_HIST_OK=" + str("wc -l txt/phrases.txt" in out_tab_hist))
+print("FIRST_TAB_BEEP_OK=" + str("\a" in out_first_tab and "s3.c s3.h " not in out_first_tab))
 print("MULTI_LIST_OK=" + str("s3.c s3.h " in out_multi_tab and "echo s3." in out_multi_tab))
+print("PREFIX_TAB_OK=" + str("echo s3" in out_prefix_tab and "\ns3" in out_prefix_tab.replace("\r", "")))
 print("MULTI_FINISH_OK=" + str("s3.c" in out_multi_finish.splitlines()[1] if len(out_multi_finish.splitlines()) > 1 else False))
 print("CMD_SINGLE_OK=" + str("whoami" in out_cmd_single and whoami_expected in out_cmd_single))
-print("CMD_MULTI_OK=" + str("cal cat cd chmod clear cp " in out_cmd_multi))
+print("CMD_MULTI_OK=" + str("who whoami " in out_cmd_multi and out_cmd_multi.count("whoami ") == 1))
 print("CMD_SEMI_OK=" + str("whoami" in out_cmd_semi and "hi" in out_cmd_semi and whoami_expected in out_cmd_semi))
-print("CMD_PIPE_OK=" + str("grep pipe_ok" in out_cmd_pipe and "pipe_ok" in out_cmd_pipe))
+print("CMD_PIPE_OK=" + str("echo pipe_ok | whoami" in out_cmd_pipe and whoami_expected in out_cmd_pipe))
+print("CMD_PATH_OK=" + str("printenv HOME" in out_cmd_path and os.environ.get("HOME", "") in out_cmd_path))
+print("CD_DIRS_OK=" + str("s3.c" not in out_cd_files and "cd txt/" in out_cd_dir and "/src/txt\n" in out_cd_pwd.replace("\r", "")))
 print("CMD_PAREN_OK=" + str("( whoami)" in out_cmd_paren and whoami_expected in out_cmd_paren))
 print("CTRLD_OK=" + str("still_here" in out_ctrld_nonempty and ctrld_rc == 0))
 EOF
@@ -489,10 +659,22 @@ else
     fail "Tab-completed command history check failed" "$TAB_PTY_OUT"
 fi
 
+if grep -q "FIRST_TAB_BEEP_OK=True" <<< "$TAB_PTY_OUT"; then
+    pass "First Tab with several matches ('echo s3.<TAB>') beeps without listing"
+else
+    fail "First Tab with several matches should only beep" "$TAB_PTY_OUT"
+fi
+
 if grep -q "MULTI_LIST_OK=True" <<< "$TAB_PTY_OUT"; then
-    pass "Multi-match Tab ('echo s3.<TAB>') lists all matches ('s3.c s3.h') and redraws prompt with partial line"
+    pass "Second Tab ('echo s3.<TAB><TAB>') lists all matches ('s3.c s3.h') and redraws prompt with partial line"
 else
     fail "Multi-match Tab listing failed" "$TAB_PTY_OUT"
+fi
+
+if grep -q "PREFIX_TAB_OK=True" <<< "$TAB_PTY_OUT"; then
+    pass "Common-prefix Tab ('echo s<TAB>') fills in the shared prefix 's3'"
+else
+    fail "Common-prefix Tab completion failed" "$TAB_PTY_OUT"
 fi
 
 if grep -q "MULTI_FINISH_OK=True" <<< "$TAB_PTY_OUT"; then
@@ -502,15 +684,27 @@ else
 fi
 
 if grep -q "CMD_SINGLE_OK=True" <<< "$TAB_PTY_OUT"; then
-    pass "Single-match command Tab ('who<TAB>') auto-completes to 'whoami' and executes"
+    pass "Single-match command Tab ('whoa<TAB>') auto-completes to 'whoami' and executes"
 else
     fail "Single-match command Tab completion failed" "$TAB_PTY_OUT"
 fi
 
 if grep -q "CMD_MULTI_OK=True" <<< "$TAB_PTY_OUT"; then
-    pass "Multi-match command Tab ('c<TAB>') lists matching commands ('cal cat cd chmod cp')"
+    pass "Multi-match command Tab ('who<TAB><TAB>') lists 'who whoami' from \$PATH, each name once"
 else
     fail "Multi-match command Tab listing failed" "$TAB_PTY_OUT"
+fi
+
+if grep -q "CMD_PATH_OK=True" <<< "$TAB_PTY_OUT"; then
+    pass "Command Tab searches \$PATH ('printen<TAB>' -> 'printenv', not in the old fixed list)"
+else
+    fail "\$PATH command Tab completion failed" "$TAB_PTY_OUT"
+fi
+
+if grep -q "CD_DIRS_OK=True" <<< "$TAB_PTY_OUT"; then
+    pass "Tab after 'cd' only offers directories ('cd s<TAB><TAB>' offers no files, 'cd t<TAB>' -> 'cd txt/')"
+else
+    fail "Directory-only Tab completion after 'cd' failed" "$TAB_PTY_OUT"
 fi
 
 if grep -q "CMD_SEMI_OK=True" <<< "$TAB_PTY_OUT" && grep -q "CMD_PIPE_OK=True" <<< "$TAB_PTY_OUT" && grep -q "CMD_PAREN_OK=True" <<< "$TAB_PTY_OUT"; then
@@ -523,6 +717,62 @@ if grep -q "CTRLD_OK=True" <<< "$TAB_PTY_OUT"; then
     pass "Interactive Ctrl+D is ignored on non-empty lines and exits cleanly (rc=0) on empty lines"
 else
     fail "Interactive Ctrl+D handling failed" "$TAB_PTY_OUT"
+fi
+
+# ==============================================================================
+# 8. Unspaced & Combined Input/Output Redirection
+# ==============================================================================
+section "8. Unspaced & Combined Input/Output Redirection"
+
+# Test: Unspaced '>', '>>', '<', subshell redirection, and quoted '>' literal
+OUT_UNSPACED=$(run_s3_in_dir "$TEST_TMP" "echo alpha>unspaced.txt\necho beta>>unspaced.txt\ncat<unspaced.txt\n(echo sub_unspaced)>sub_unspaced.txt\ncat sub_unspaced.txt\necho \"a>b\"\nexit" | strip_prompts)
+EXPECTED_UNSPACED=$'alpha\nbeta\nsub_unspaced\na>b'
+if [[ "$OUT_UNSPACED" == "$EXPECTED_UNSPACED" ]]; then
+    pass "Unspaced redirection ('>', '>>', '<', '(...)>file') and quoted 'a>b' work properly"
+else
+    fail "Unspaced redirection test failed" "Expected: '$EXPECTED_UNSPACED', Got: '$OUT_UNSPACED'"
+fi
+
+# Test: Combined '<' and '>' redirection (normal order)
+run_s3_raw "sort < txt/phrases.txt > $TEST_TMP/combined_out.txt\nexit" >/dev/null
+if cmp -s "$TEST_TMP/combined_out.txt" <(sort "$SRC_DIR/txt/phrases.txt"); then
+    pass "Combined input & output redirection ('sort < txt/phrases.txt > out.txt')"
+else
+    fail "Combined input & output redirection failed"
+fi
+
+# Test: Combined '>' and '<' in reverse order
+run_s3_raw "sort > $TEST_TMP/combined_rev.txt < txt/phrases.txt\nexit" >/dev/null
+if cmp -s "$TEST_TMP/combined_rev.txt" <(sort "$SRC_DIR/txt/phrases.txt"); then
+    pass "Combined output & input redirection in reverse order ('> out.txt < in.txt')"
+else
+    fail "Reverse-order combined redirection failed"
+fi
+
+# Test: Combined '<' and '>>' (append)
+printf "HEADER\n" > "$TEST_TMP/combined_app.txt"
+run_s3_raw "head -n 3 < txt/phrases.txt >> $TEST_TMP/combined_app.txt\nexit" >/dev/null
+if cmp -s "$TEST_TMP/combined_app.txt" <(printf "HEADER\n"; head -n 3 "$SRC_DIR/txt/phrases.txt"); then
+    pass "Combined input & append redirection ('< in.txt >> out.txt')"
+else
+    fail "Combined input & append redirection failed"
+fi
+
+# Test: Unspaced combined redirection ('sort<in.txt>out.txt')
+run_s3_raw "sort<txt/phrases.txt>$TEST_TMP/combined_unspaced.txt\nexit" >/dev/null
+if cmp -s "$TEST_TMP/combined_unspaced.txt" <(sort "$SRC_DIR/txt/phrases.txt"); then
+    pass "Unspaced combined redirection ('sort<txt/phrases.txt>out.txt')"
+else
+    fail "Unspaced combined redirection failed"
+fi
+
+# Test: Duplicate input or duplicate output redirection still rejected
+OUT_DUP_IN=$(run_s3_in_dir "$TEST_TMP" "cat < a.txt < b.txt\nexit" 2>&1 >/dev/null)
+OUT_DUP_OUT=$(run_s3_in_dir "$TEST_TMP" "echo hi > a.txt > b.txt\nexit" 2>&1 >/dev/null)
+if grep -q "multiple redirection tokens" <<< "$OUT_DUP_IN" && grep -q "multiple redirection tokens" <<< "$OUT_DUP_OUT"; then
+    pass "Duplicate input ('< a < b') and duplicate output ('> a > b') redirections are rejected"
+else
+    fail "Duplicate redirection validation failed" "IN: $OUT_DUP_IN | OUT: $OUT_DUP_OUT"
 fi
 
 # ==============================================================================

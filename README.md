@@ -16,10 +16,14 @@ This repository contains the implementation of **`s3` (Software Systems Shell)**
 │   └── txt/
 │       └── phrases.txt     # Sample text file for testing shell commands
 ├── testing/                # Automated regression & verification test suites
-│   ├── test_sec0_to_7.sh   # Master automated test suite (Sections 0–7, 62 tests)
-│   └── test_sec8_globbing.sh # Section 8 Stretch Goals test suite (Globbing & Usability, 26 tests)
+│   ├── test_sec0_to_7.sh   # Master automated test suite (Sections 0–7, 66 tests)
+│   └── test_sec8_globbing.sh # Section 8 Stretch Goals test suite (Globbing, Redirection & Usability, 48 tests)
+├── images/                 # Screenshots used in this README
+│   ├── custom_prompt.png
+│   └── tab_completition.png
 ├── assistance/             # Concept & system call study guides for Sections 1–8
 ├── TASKS.md                # Interactive sprint & test checklist
+├── LICENSE
 └── README.md
 ```
 
@@ -37,110 +41,192 @@ gcc *.c -o s3
 From the repository root:
 
 ```bash
-./testing/test_sec0_to_7.sh     # Runs all 62 tests covering Sections 0–7 (Core 70%)
-./testing/test_sec8_globbing.sh # Runs all 26 tests covering Section 8 Stretch Goals
+./testing/test_sec0_to_7.sh     # Runs all 66 tests covering Sections 0–7 (Core 70%)
+./testing/test_sec8_globbing.sh # Runs all 48 tests covering Section 8 Stretch Goals
 ```
 
 ---
+# Features Implemented
 
-## How `s3` Achieves Its Tasks (Implementation Details)
+- Performs basic command execution of the form `<command> <param/file>`
+- Commands with redirection < or > or >>
+- cd support: `cd`, `cd <dir>`, `cd ..`, `cd -`, `cd ~` and `cd ~/<dir>` (rejects extra arguments)
+- Pipe support for any length
+- Batch support of any length
+- Subshells of any length
+- Nested subshells of any depth
 
-### 1. Section 1: Basic Command Execution & Process Lifecycle
-- **Command Reading & Tokenization (`read_command_line`, `parse_command`):**
-  - Reads user input lines via `fgets()` into a fixed buffer (`MAX_LINE`) and strips the trailing newline `'\n'`.
-  - Tokenizes arguments in-place (space-delimited while preserving whitespace inside `"..."` and `'...'` quotes and stripping surrounding quotes) into a `NULL`-terminated `char *args[MAX_ARGS]` vector with argument count `argsc`, then calls `expand_globs(args, argsc)` to expand any `*`/`?` wildcards.
-- **Built-in `exit` & Empty Input Handling (`launch_program`):**
-  - Empty or whitespace-only inputs (`args[ARG_PROGNAME] == NULL`) return immediately without spawning a child process.
-  - When `strcmp(args[ARG_PROGNAME], "exit") == 0`, the parent shell calls `exit(EXIT_SUCCESS)` directly so the shell session itself terminates cleanly.
-- **`fork–exec–wait` Process Execution (`launch_program`, `child`, `reap`):**
-  - The parent shell calls `fork()` to duplicate the process.
-  - Inside the child process (`rc == 0`), `child()` invokes `execvp(args[ARG_PROGNAME], args)` to replace the child's memory image with the target program binary (searching the system `PATH`). If `execvp()` fails, `perror("execvp")` reports the error and `_exit(EXIT_FAILURE)` terminates the child immediately so it never loops back into the parent REPL.
-  - Inside the parent process (`rc > 0`), `reap()` (`wait(NULL)`) blocks until the child process finishes and reaps its exit status from the OS process table.
+## Stretch Goals Implemented
+- Globbing
+- Input and output redirection in the same command
+- Ring buffered history
+- Custom prompts
+- Tab completion for commands and files
+- Signal handling (Ctrl+C / Ctrl+\)
 
-### 2. Section 2: Commands with I/O Redirection (`<`, `>`, `>>`)
-- **Redirection Data Structure (`RedirectType`, `Redirection` in `s3.h`):**
-  - Represents redirection state via an enum (`REDIR_NONE`, `REDIR_INPUT`, `REDIR_OUTPUT`, `REDIR_APPEND`) paired with the target `char *filename`.
-- **Parsing & Argument Stripping (`parse_redirection`):**
-  - Scans `args[]` for `<`, `>`, or `>>`, validates syntax (rejecting missing filenames, operator-as-filename errors, or multiple redirection operators), records the `RedirectType` and `filename`, and shifts the remaining elements in `args[]` left by 2 slots (`*argsc -= 2`) so `execvp()` only receives the program and its flags/arguments.
-- **File Descriptor Wiring (`apply_redirection`):**
-  - Executed inside the forked child process prior to `child()`:
-    - **Input (`<`):** Opens `filename` with `open(..., O_RDONLY)` and redirects `STDIN_FILENO` via `dup2(fd, STDIN_FILENO)`.
-    - **Output Overwrite (`>`):** Opens `filename` with `open(..., O_WRONLY | O_CREAT | O_TRUNC, 0644)` and redirects `STDOUT_FILENO` via `dup2(fd, STDOUT_FILENO)`.
-    - **Output Append (`>>`):** Opens `filename` with `open(..., O_WRONLY | O_CREAT | O_APPEND, 0644)` and redirects `STDOUT_FILENO` via `dup2(fd, STDOUT_FILENO)`.
-  - Closes the temporary file descriptor `close(fd)` immediately after `dup2()` to avoid leaked descriptors.
+--- 
+# How Stretch Goals work
 
-### 3. Section 3: Support for Built-in `cd` & Dynamic Shell Prompt
-- **Why `cd` Runs in the Parent Process (`is_cd`, `run_cd`):**
-  - Because each process maintains its own current working directory (`cwd`) in its kernel Process Control Block (PCB), running `chdir()` inside a forked child would leave the parent shell's directory unchanged. `s3main.c` detects `cd` commands via `is_cd(line)` (skipping leading whitespace and verifying `"cd"` is followed by `' '` or `'\0'`) and executes `run_cd()` directly in the parent process without forking.
-- **Previous Working Directory Tracking (`init_lwd`, `run_cd`):**
-  - At shell startup, `init_lwd(lwd)` initializes `lwd` with the starting directory via `getcwd()`.
-  - Before changing directories, `run_cd()` saves the current working directory into a temporary buffer `temp`.
-  - Supports all three navigation modes:
-    1. **`cd` (no arguments):** Resolves the user's home directory via `getenv("HOME")` and calls `chdir()`.
-    2. **`cd -` (previous directory):** Calls `chdir(lwd)` to return to the previous directory and swaps `lwd` with `temp` so repeated `cd -` commands toggle back and forth.
-    3. **`cd <path>` (relative/absolute paths, `.`, `..`):** Calls `chdir(args[1])`.
-  - Updates `lwd` with `temp` only when `chdir()` succeeds (`rc == 0`), preserving `lwd` on invalid directory errors and reporting failures via `perror("cd failed")`.
-- **Dynamic Shell Prompt (`construct_shell_prompt`):**
-  - Queries `getcwd()` before each prompt render (falling back to `lwd` if needed) and formats the prompt string via `snprintf(shell_prompt, MAX_PROMPT_LEN, "[%s s3]$ ", cwd)`.
+#### Globbing works using functions from glob.h
 
-### 4. Section 4: Commands with Pipes (`|`)
-- **Parenthesis-Aware Pipeline Splitting (`parse_pipe_stages`):**
-  - Scans a command string character-by-character while tracking parenthesis depth (`shell_depth`) and splits on `'|'` **only when `shell_depth == 0`**, storing each stage string in `char *pipe_stages[MAX_ARGS]`. Any `'|'` inside a subshell `(...)` is preserved intact for the child subshell to execute.
-  - Validates pipeline syntax and rejects empty/malformed stages (`cmd |`, `| cmd`, `cmd | | cmd`) with `shell: malformed pipeline`.
-- **Multi-Stage Pipeline Execution (`launch_pipeline_stages`):**
-  - Supports pipelines of arbitrary length ($N$ stages) by chaining `prev_read_fd` across iterations and creating a `pipe(pipefd)` for each stage except the last (`i < num_stages - 1`).
-  - In each forked child process:
-    - Wires `prev_read_fd` to `STDIN_FILENO` via `dup2()` (for stages $i > 0$) and `pipefd[1]` to `STDOUT_FILENO` via `dup2()` (for stages $i < num_stages - 1$), then closes all raw pipe descriptors (`prev_read_fd`, `pipefd[0]`, `pipefd[1]`).
-    - If the stage is a subshell (`find_subshell_bounds`), applies any outer stage redirection and executes the child `s3` binary via `child({shell_path, inner_cmd, NULL}, 2)`.
-    - Otherwise, tokenizes the stage via `parse_command`, extracts and applies any stage-level `<`, `>`, or `>>` redirection via `parse_redirection` and `apply_redirection`, and calls `child()`.
-  - In the parent process, closes `prev_read_fd` and `pipefd[1]`, advances `prev_read_fd = pipefd[0]`, and reaps all launched child PIDs in order via `waitpid()`.
+Functions and types used from `glob.h` (in `expand_globs`):
 
-### 5. Section 5: Batched Commands (`;`)
-- **Top-Level Semicolon Splitting (`parse_batched_commands`):**
-  - Scans the raw command line character-by-character while maintaining a parenthesis nesting counter (`shell_depth`), incrementing on `'('` and decrementing on `')'`.
-  - Splits the line by replacing `';'` with `'\0'` **only when `shell_depth == 0`**, storing pointers to each sub-command in `char *batch_cmds[MAX_ARGS]`. Semicolons enclosed inside subshells `(...)` are preserved intact for the child subshell to parse without global tokenizer state conflicts across sub-commands.
-- **Sequential Execution (`main` in `s3main.c`):**
-  - Iterates over all `batch_count` commands sequentially, dispatching each one to `is_subshell()`, `is_cd()`, or `parse_pipe_stages()` / `launch_pipeline_stages()` / `launch_program()` + `reap()` regardless of whether previous commands in the batch succeeded or failed.
+- `glob(pattern, GLOB_NOCHECK, NULL, &results)` expands a pattern into the matching file names, sorted alphabetically. `GLOB_NOCHECK` makes it return the pattern unchanged when nothing matches, like Bash.
+- `glob_t` holds the results: `gl_pathc` is the number of matches and `gl_pathv` is the array of matched paths.
+- `globfree(&results)` frees the memory `glob()` allocated. Each match is copied with `strdup` first, so it is still valid after `globfree`.
 
-### 6. Sections 6 & 7: Subshells & Arbitrary Nested Subshells (`(...)`)
-- **Subshell Boundary Detection (`find_subshell_bounds`, `is_subshell`):**
-  - Skips leading whitespace and verifies the command starts with `'('`.
-  - Tracks parenthesis nesting depth (`shell_depth`) across the command string to locate the matching closing `')'` for the opening `'('`, and checks that only trailing whitespace or redirection (`<`, `>`, `>>`) follows that closing parenthesis. This accurately distinguishes a standalone subshell (including arbitrarily nested `(((...)))` expressions) from a subshell piped into another command `(cmd1) | cmd2`.
-- **Recursive Subshell Execution (`launch_subshell`, `main` in `s3main.c`):**
-  - At startup, `s3main.c` resolves the absolute path to the running `s3` executable via `realpath(argv[0], shell_path)` so child subshells can still locate the `s3` binary even after `cd` changes the working directory.
-  - `launch_subshell(line, shell_path)` strips the outer `'('` and `')'` in-place, parses any trailing redirection on the subshell, and calls `launch_program({shell_path, inner_cmd, NULL}, 2, &redir)`.
-  - When the spawned `s3` instance starts with `argc > 1`, `s3main.c` copies `argv[1]` into `line`, runs a single non-interactive pass of the batch/subshell/pipeline/command loop, and exits at the end of the loop (`if (argc > 1) break;`).
-  - **Environment Isolation & Arbitrary Nesting:** Because every subshell runs in its own forked `s3` process, any `cd` directory changes or state modifications inside `(...)` are isolated to that child process's PCB and never affect the parent shell. Deeply nested subshells `((...))` naturally strip one layer of parentheses per recursion level until the innermost commands execute.
+Input cases handled:
 
-### 7. Section 8: Stretch Goals
-- **Wildcard Globbing (`*` and `?` via `expand_globs`):**
-  - Integrated at the end of command parsing (`parse_command`). Inspects each parsed argument token for wildcard characters (`*` and `?`).
-  - Uses the POSIX `<glob.h>` API with `GLOB_NOCHECK` to expand matching filenames in alphabetical order. If no matching files exist in the filesystem, `GLOB_NOCHECK` preserves the argument string literally (matching standard shell semantics).
-  - Memory allocated by `glob()` is freed via `globfree()`, duplicated expanded tokens are tracked in `glob_allocs` and freed on the next expansion, and both loops enforce `MAX_ARGS - 1` bounds so large expansions do not overflow `args[]`.
-  - Fully integrated across built-in `cd` (e.g. `cd t*t`), redirection (`< txt/*.txt`), multi-stage pipelines (`cat txt/*.txt | grep burn | wc -l`), and subshells (`(cd t*t ; ls *.txt)`).
-- **Usability Enhancements — Enhanced Custom Prompt (`construct_shell_prompt`):**
-  - **Terminal Detection (`isatty`):** Differentiates between non-interactive scripted/piped execution and real interactive terminals via `isatty(STDIN_FILENO)`. Automated test scripts continue to receive the strict `[cwd s3]$ ` prompt format, while interactive terminal sessions receive the enhanced prompt.
-  - **User & Host Resolution:** Dynamically fetches the current username via `getenv("USER")` (falling back to `"user"`) and system hostname via `gethostname()` (falling back to `"localhost"`).
-  - **`$HOME` Path Shortening:** Inspects `cwd` against `getenv("HOME")`. When `cwd` is within the user's home directory, the home prefix is automatically shortened to `~` (e.g., `~/Documents/...`), preserving readability in deeply nested paths.
-  - **ANSI Color Formatting:** Interactive prompt renders with distinct ANSI colors: yellow bracket and shell indicator `[... s3]$ `, bold green `user@host`, bold blue current working directory, and terminal attribute reset codes (`\033[0m`) before reading input.
-- **Usability Enhancements — Command History & Line Editing (`read_command_line`):**
-  - Configures terminal attributes using `<termios.h>` to disable canonical mode (`ICANON`) and character echoing (`ECHO`) for interactive TTY sessions.
-  - **Up/Down Arrow Navigation:** Intercepts ANSI escape sequences for Up (`\033[A`) and Down (`\033[B`) arrows to navigate through the fixed-size in-memory `history` array (up to `MAX_HISTORY` = 100 entries). Lines are dynamically redrawn via `\r\033[K` with prompt styling and command text. Navigating past the newest command restores a blank line.
-  - **Backspace Support:** Handles both ASCII 127 (`DEL`) and `\b` to delete characters from the active buffer and terminal display (`\b \b`).
-  - **History Filtering:** Skips blank and whitespace-only lines when appending to history via `add_to_history()`.
-- **Usability Enhancements — Interactive Tab Completion (`read_command_line`):**
-  - Intercepts `\t` keypresses to locate the prefix of the current in-progress token and globs for matching filesystem paths (`pattern*`).
-  - **Single Match:** Immediately autocompletes the word inline and updates buffer length. The completed full command string is preserved and stored in history when executed.
-  - **Multiple Matches:** Displays all matching candidates separated by spaces on a new line, then cleanly redraws the styled prompt and the user's partial input line, allowing immediate continued typing.
-  - Restores original terminal attributes (`tcsetattr` with `TCSANOW`) upon hitting Enter (`\n`) before executing the command.
+| Input | Result |
+|---|---|
+| `echo *.c` | `s3.c s3main.c` |
+| `echo s?.c` | `s3.c` (`?` matches exactly one character) |
+| `echo txt/p?rase*.txt` | `txt/phrases.txt` (`*` and `?` combined, in a subdirectory) |
+| `echo *.h txt/*.txt` | several patterns in one command are all expanded |
+| `echo *.nonexistent` | `*.nonexistent` (no match, so left as typed) |
+| `echo "*.c"` or `echo '*.c'` | `*.c` (quoted patterns are not expanded) |
+| `find . -name "*.c"` | `*.c` is passed to `find` unexpanded |
+| `cd t*t` | changes into `txt` |
+| `wc -l < txt/*.txt` | works as a redirection filename |
+| `cat txt/*.txt \| grep burn \| wc -l` | works inside pipelines |
+| `(cd t*t ; ls *.txt)` | works inside subshells and batches |
+| `echo /usr/bin/*` | very large expansions are capped at `MAX_ARGS` instead of overflowing |
+
+#### Input and output redirection
+
+The shell handles both input and output redirection in the same command, e.g. `sort < txt/phrases.txt > sorted.txt`.
+This is done by searching for `<` and `>`/`>>` separately and storing each filename in its own field of a `Redirection` struct (`input_file` and `output_file`).
+
+Main functions:
+
+- `parse_redirection`: scans the arguments for `<`, `>` and `>>`, stores the filenames in the `Redirection` struct, and removes the operators and filenames from `args` so only the program and its arguments are passed to `execvp`. It rejects a missing filename and two redirections of the same direction (e.g. `< a < b`).
+- `apply_redirection`: runs in the child process before `execvp`. It `open`s each file and uses `dup2` to connect it to `STDIN_FILENO` or `STDOUT_FILENO`, then `close`s the original descriptor.
+
+#### Ring buffered history
+
+Like in Bash, history is automatically triggered when up/down arrows are used. Only works when user is typing to shell not scripts.
+
+The last `MAX_HISTORY` (100) commands are kept in a ring buffer. Once it is full, each new command overwrites the oldest one.
+
+Main functions:
+
+- `read_command_line`: switches the terminal into raw mode (turning off `ICANON` and `ECHO` with `tcsetattr`) so each key press can be read straight away, and passes arrow keys to `handle_history_arrows`.
+- `handle_history_arrows`: reads the arrow-key escape sequence (`\033[A` for up, `\033[B` for down), moves through the history, and redraws the line with `\r\033[K` followed by the prompt and the recalled command.
+- `add_to_history`: saves each command after Enter is pressed, skipping blank lines. It uses `history_start` and `history_count` to find the next slot in the ring buffer.
+
+#### Custom prompts 
+
+Using ANSI escape codes to change colour, and string concatenation to replace HOME with ~ as well as adding $USER.
+
+![prompt](images/custom_prompt.png)
+
+The prompt is built by `construct_shell_prompt`, which is called by `read_command_line` before every command. It uses:
+
+- `getcwd` to get the current directory;
+- `getenv("HOME")` and `strncmp` to check whether the directory is inside the home directory, and if so replace that part with `~`;
+- `getenv("USER")` and `gethostname` for `user@host` (falling back to `user` and `localhost`);
+- `snprintf` to put it all together with the ANSI colour codes.
+
+When input comes from a script or pipe (`isatty(STDIN_FILENO)` returns 0), the plain `[cwd s3]$ ` prompt is used instead, so the escape codes don't end up in the output.
+
+#### Tab completion for commands and files
+
+Like history this only works for the user not scripts.
+
+What gets completed depends on where the word is:
+
+- **Commands:** if the word is at the start of the line, or straight after `;`, `|` or `(`, and has no `/` in it.
+- **Files:** everywhere else, e.g. `cat txt/ph` → `cat txt/phrases.txt`. After `cd` only folders are offered (using `GLOB_MARK`, which adds a `/` to folder names), e.g. `cd t` → `cd txt/`.
+
+**Commands** are found by searching every folder in the user's `$PATH` (`collect_path_commands`). The `PATH` string is copied with `strdup` and split on `:` with `strtok_r`, then each folder is read with `opendir`/`readdir`. A file is kept if its name starts with what was typed and `access(path, X_OK)` says it can be run. `cd` and `exit` are added by hand since they are built into the shell, not programs on `$PATH`. The matches are sorted alphabetically with `qsort`, and duplicates (the same program in two `$PATH` folders) are removed.
+
+**Files** use globbing: a `*` is added to the end of the typed word and passed to `glob()`:
+
+```c
+char pattern[MAX_LINE];
+snprintf(pattern, sizeof(pattern), "%s*", &line[start]);
+glob_t tab_results;
+if (glob(pattern, 0, NULL, &tab_results) == 0){
+    apply_tab_matches(line, len, start, shell_prompt, (const char * const *)tab_results.gl_pathv, tab_results.gl_pathc, second_tab);
+    globfree(&tab_results); // release glob
+}
+```
+
+Both kinds of matches then go through `apply_tab_matches`, which works like Bash:
+
+1. **First Tab:** fills in the part that all matches have in common. With one match this completes the whole word. E.g. in `src/`, `echo s` → `echo s3` because `s3.c`, `s3.h` and `s3main.c` all start with `s3`.
+2. **If there is nothing more to fill in**, the first Tab just beeps.
+3. **Second Tab in a row:** lists all the matches on a new line, then redraws the prompt with the same partly typed input so the user can carry on typing. If there are more than 100 matches the user is asked `Display all N possibilities? (y/n)` first.
+
+E.g. `cd` Tab beeps, because `cd`, `cd-drive`, `cd-info`... all share only `cd`. Pressing Tab again lists them all, with `cd` first since the list is sorted.
+
+| Input | Result |
+|---|---|
+| `printen` Tab | `printenv` (found on `$PATH`) |
+| `echo s` Tab | `echo s3` (shared part filled in) |
+| `echo s3` Tab Tab | beep, then lists `s3.c s3.h s3main.c` |
+| `echo s3m` Tab | `echo s3main.c` (single match) |
+| `echo hi \| gre` Tab | `echo hi \| grep` (command after `\|`) |
+| `g` Tab Tab | `Display all 269 possibilities? (y/n)` |
+
+![tab completion](images/tab_completition.png)
+
+
+#### Signal handling `(Ctrl+C / Ctrl+\)`
+
+Like in a normal shell using Ctrl+C should only terminate the program running not the shell itself using signal()
+
+- In `main` the shell ignores Ctrl+C and Ctrl+\ with `signal(SIGINT, SIG_IGN)` and `signal(SIGQUIT, SIG_IGN)`.
+- After `fork()`, every child sets them back to `SIG_DFL` before `execvp`. This is needed because a signal that is ignored stays ignored after `execvp`, so without it Ctrl+C couldn't stop `sleep 10` either.
+- Subshells don't need anything extra since the child `s3` runs the same `main`, so it ignores the signals while the programs it starts don't.
+
+While the user is typing, the terminal is in raw mode for history and tab completion. `ISIG` is turned off as well, so Ctrl+C doesn't send a signal but arrives as the byte `3`. The shell then prints `^C`, throws away the typed line and shows a fresh prompt like Bash. Other control keys like Ctrl+\ or Ctrl+Z are ignored instead of being added to the line.
+
+| Input | Result |
+|---|---|
+| `sleep 10` then Ctrl+C | `sleep` stops, shell keeps running |
+| `sleep 10 \| cat` then Ctrl+C | whole pipeline stops |
+| `(sleep 10)` then Ctrl+\ | subshell stops, shell keeps running |
+| `echo half typed` then Ctrl+C | line thrown away, fresh prompt |
 
 ---
+# Design Decisions
 
-## Coursework Roadmap & Team Division
+#### Why `cd` runs in the shell itself
+Every process has its own current directory. If `cd` ran in a forked child like other commands, only the child would move and then exit, so the shell would stay where it was. So `cd` is detected with `is_cd` and run by `run_cd` in the shell process, before any `fork`. `run_cd` also saves the old directory into `lwd` so `cd -` can go back.
 
-| Team Member | Assigned Areas |
-| :--- | :--- |
-| **Advait (Person 1)** | Basic execution, I/O Redirection (`<`, `>`, `>>`), Pipelines (`\|`), Process-management tests |
-| **Srivathsan (Person 2)** | `cd` built-in & dynamic prompt, Batched commands (`;`), Subshells & nesting (`(...)`), Section 8 Stretch Goals (Wildcards, Custom Prompt, History & Tab Completion), Command parsing & test suites |
+#### How subshells work
+For `( ... )` the shell doesn't parse the inside itself. It starts a new copy of `s3` and passes the text inside the brackets as `argv[1]`. When `s3` starts with an argument, it runs that one command line and exits. Because the copy is a separate process, a `cd` inside the brackets can't change the parent shell's directory. Nested subshells work the same way: each level of brackets starts another `s3`.
 
-See **[TASKS.md](./TASKS.md)** for the full interactive checkbox list of implementation tasks and test cases across Sprints 0–4.
+#### Why `;` and `|` are only split at the top level
+In `(cd txt ; ls) | wc -l` the `;` belongs to the subshell, so splitting on it would break the command. `split_top_level` keeps track of how many brackets deep it is and whether it is inside quotes, and only splits when it is at depth 0 and outside quotes. The same function is used for both `;` (batches) and `|` (pipes).
+
+#### Finding the `s3` program for subshells
+At startup `realpath(argv[0])` saves the full path of the running `s3`. Without this, a subshell started after a `cd` would look for `./s3` in the new directory and fail.
+
+---
+# Known Limitations
+
+| Limitation | Example | What happens |
+|---|---|---|
+| Partly quoted words are not globbed | `echo "my dir"/*.c` | printed as typed; Bash would expand the unquoted `*.c` part |
+| No `~` expansion outside `cd` | `ls ~` | `~` is passed as typed; `cd ~` and `cd ~/<dir>` do work |
+| No variable expansion | `echo $HOME` | prints `$HOME` literally |
+| No stderr redirection | `ls nosuch 2> err.txt` | `2` is passed to `ls` as an argument |
+| Heredocs (`<<`) not supported | `cat << EOF` | read as two `<` operators |
+| Brackets inside quotes are counted | `(echo ")")` | subshell is split at the quoted `)` and fails |
+| No background jobs | `sleep 5 &` | `&` is passed to the program as an argument |
+| Only one redirection per direction | `ls > a > b` | rejected with an error |
+| No left/right arrow editing | ← / → | ignored; only Backspace edits the line |
+| History is not saved | restart `s3` | history starts empty each session |
+
+---
+# Who Did What
+
+| Team Member | Areas |
+|---|---|
+| **Both** | Section 1 basic command execution (pair programmed) |
+| **Advait** | combined redirection (`<`, `>`, `>>`), pipes of any length, subshells inside pipelines, process-management tests |
+| **Srivathsan** | `cd` and prompt, batched commands (`;`), subshells and nesting, globbing, history, tab completion, custom prompt, signal handling |
+
+See [TASKS.md](TASKS.md) for the full task-by-task breakdown.
