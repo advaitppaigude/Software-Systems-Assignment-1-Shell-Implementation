@@ -19,6 +19,8 @@
 //Constants for array sizes, defined for clarity and code readability
 #define MAX_LINE 1024
 #define MAX_ARGS 128
+// one character per stage plus a pipe between stages
+#define MAX_PIPE_STAGES (MAX_LINE / 2)
 #define MAX_PATH_LEN 512
 #define MAX_PROMPT_LEN 1024
 #define MAX_HISTORY 100
@@ -62,7 +64,7 @@ typedef struct {
 //Shell I/O and related functions (add more as appropriate)
 void read_command_line(char line[], char lwd[]);
 void construct_shell_prompt(char shell_prompt[], char lwd[]);
-void parse_command(char line[], char *args[], int *argsc, RedirectType operators[]);
+int parse_command(char line[], char *args[], int *argsc, RedirectType operators[]);
 
 // ===========================================================================
 // Srivathsan code
@@ -89,7 +91,7 @@ void add_to_history(char line[]);
 int parse_redirection(char *args[], int *argsc, const RedirectType operators[], Redirection *redir);
 int apply_redirection(const Redirection *redir);
 
-int parse_pipe_stages(char line[], char *pipe_stages[], int *num_stages);
+int parse_pipe_stages(char line[], char *pipe_stages[MAX_PIPE_STAGES + 1], int *num_stages);
 void init_job_control(int top_level);
 void execute_job(char *stages[], int num_stages, int background, const char *command,
                  char shell_path[], char lwd[]);

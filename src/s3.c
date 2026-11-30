@@ -379,7 +379,7 @@ void read_command_line(char line[], char lwd[]){
 }
 
 //Tokenizes line into token_buf (splitting whitespace and unquoted <, >, >> while preserving quoted text)
-void parse_command(char line[], char *args[], int *argsc, RedirectType operators[]){
+int parse_command(char line[], char *args[], int *argsc, RedirectType operators[]){
     static char token_buf[MAX_LINE * 2];
     int quoted[MAX_ARGS]; // quoted[k] = 1 if token k contained quotes (so it must not be glob-expanded)
     size_t buf_pos = 0;
@@ -435,9 +435,16 @@ void parse_command(char line[], char *args[], int *argsc, RedirectType operators
         buf_pos++;
     }
 
-    args[*argsc] = NULL; //args must be null terminated
+    // reject leftover tokens so a late redirection or argument cant get dropped
+    size_t trailing_space = strspn(&line[i], " \t");
+    if (line[i + trailing_space] != '\0') {
+        fprintf(stderr, "s3: too many arguments\n");
+        return -1;
+    }
 
+    args[*argsc] = NULL; //args must be null terminated
     expand_globs(args, argsc, quoted, operators);
+    return 0;
 }
 
 void init_lwd(char lwd[]){
@@ -498,7 +505,8 @@ void run_cd(char *args[], int argsc, char lwd[]){
 }
 
 // A command list also splits on '&', which marks the preceding command as asynchronous.
-static int split_top_level(char line[], char delim, char *parts[], int background[], int *count){
+static int split_top_level(char line[], char delim, char *parts[], int capacity,
+                           int background[], int *count){
     int shell_depth = 0;
     int in_single = 0;
     int in_double = 0;
@@ -527,7 +535,7 @@ static int split_top_level(char line[], char delim, char *parts[], int backgroun
                     fprintf(stderr, "s3: '&&' is unsupported\n");
                     return -1;
                 }
-                if (*count >= MAX_ARGS - 1) {
+                if (*count >= capacity - 1) { // save one slot for the closing NULL
                     fprintf(stderr, "s3: too many commands or pipeline stages\n");
                     return -1;
                 }
@@ -557,7 +565,7 @@ because the decision of what runs in foreground or background will apply to the
 whole pipeline
 */
 int parse_command_list(char line[], char *commands[], int background[], int *count){
-    return split_top_level(line, ';', commands, background, count);
+    return split_top_level(line, ';', commands, MAX_ARGS, background, count);
 }
 
 
@@ -602,7 +610,9 @@ static int prepare_subshell_command(char line[], char shell_path[], char *args[]
     char *trailing_args[MAX_ARGS];
     RedirectType operators[MAX_ARGS];
     int trailing_count; // command only valid if trailing_count == 0 after removing redirections
-    parse_command(&line[end + 1], trailing_args, &trailing_count, operators);
+    if (parse_command(&line[end + 1], trailing_args, &trailing_count, operators) < 0){
+        return -1;
+    }
     if (parse_redirection(trailing_args, &trailing_count, operators, redir) < 0){
         return -1;
     }
@@ -780,7 +790,7 @@ int apply_redirection(const Redirection *redir) {
 }
 
 
-int parse_pipe_stages(char line[], char *pipe_stages[], int *num_stages) {
+int parse_pipe_stages(char line[], char *pipe_stages[MAX_PIPE_STAGES + 1], int *num_stages) {
     if (line[strspn(line, " \t")] == '\0') { // check blank command
         *num_stages = 0;
         return 0;
@@ -789,7 +799,7 @@ int parse_pipe_stages(char line[], char *pipe_stages[], int *num_stages) {
     pass NULL for background array because earlier command list pass alr
     decided whether the whole pipeline runs in background
     */
-    if (split_top_level(line, '|', pipe_stages, NULL, num_stages) < 0) {
+    if (split_top_level(line, '|', pipe_stages, MAX_PIPE_STAGES + 1, NULL, num_stages) < 0) {
         return -1;
     }
     // reject leading/trailing/repeated pipes that leave empty commands
@@ -817,7 +827,7 @@ typedef struct Job {
     int stopped;
     int has_terminal_modes;
     struct termios terminal_modes;
-    JobProcess processes[MAX_ARGS];
+    JobProcess processes[MAX_PIPE_STAGES];
     char command[];
 } Job;
 
@@ -1239,7 +1249,9 @@ static int prepare_stage(char *stage, char shell_path[], char *args[], int *args
     int subshell = prepare_subshell_command(stage, shell_path, args, redir);
     if (subshell == 0) {
         RedirectType operators[MAX_ARGS];
-        parse_command(stage, args, argsc, operators);
+        if (parse_command(stage, args, argsc, operators) < 0) {
+            return -1;
+        }
         return parse_redirection(args, argsc, operators, redir);
     }
     *argsc = 2;

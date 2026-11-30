@@ -172,6 +172,20 @@ else
     fail "Quoted argument space preservation failed" "Got: $QUOTE_OUT"
 fi
 
+# The command fits on one line but exceeds the tokenizer's argument capacity.
+LIMIT_ARGS="echo"
+for ((arg = 0; arg < 126; arg++)); do
+    LIMIT_ARGS+=" x"
+done
+OVERFLOW_OUT=$(run_s3_in_dir "$TEST_TMP" \
+    "$LIMIT_ARGS   \n$LIMIT_ARGS FINAL_ARG\n$LIMIT_ARGS > overflow.txt\necho survived\nexit" 2>&1 | strip_prompts)
+OVERFLOW_EXPECTED="${LIMIT_ARGS#echo }"$'\ns3: too many arguments\ns3: too many arguments\nsurvived'
+if [[ "$OVERFLOW_OUT" == "$OVERFLOW_EXPECTED" && ! -e "$TEST_TMP/overflow.txt" ]]; then
+    pass "Too many raw arguments are rejected without running a truncated command"
+else
+    fail "Raw argument limit handling failed" "Got: '$OVERFLOW_OUT'"
+fi
+
 # Non-interactive clean EOF without explicit 'exit'
 EOF_ERR=""
 EOF_OUT=$(printf "echo eof_ok\n" | (cd "$SRC_DIR" && ./s3) 2>&1)
@@ -376,6 +390,18 @@ if [[ "$FD_BEFORE" == "$FD_AFTER" ]]; then
     pass "Process & FD management: parent shell closes all pipe file descriptors (no FD leaks)"
 else
     fail "Leaked file descriptors detected after pipeline" "Before:\n$FD_BEFORE\nAfter:\n$FD_AFTER"
+fi
+
+# Test 7: Pipelines can have more stages than the per-command argument limit.
+LONG_PIPE="printf pipe_ok"
+for ((stage = 1; stage < 128; stage++)); do
+    LONG_PIPE+="|cat"
+done
+OUT_LONG_PIPE=$(run_s3_raw "$LONG_PIPE\nexit" 2>&1 | strip_prompts)
+if [[ "$OUT_LONG_PIPE" == "pipe_ok" ]]; then
+    pass "128-stage pipeline carries output through all stages"
+else
+    fail "128-stage pipeline failed" "Got: '$OUT_LONG_PIPE'"
 fi
 
 # ==============================================================================

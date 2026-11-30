@@ -16,7 +16,7 @@ This repository contains the implementation of **`s3` (Software Systems Shell)**
 │   └── txt/
 │       └── phrases.txt     # Sample text file for testing shell commands
 ├── testing/                # Automated regression & verification test suites
-│   ├── test_sec0_to_7.sh   # Master automated test suite (Sections 0–7, 66 tests)
+│   ├── test_sec0_to_7.sh   # Master automated test suite (Sections 0–7, 68 tests)
 │   ├── test_sec8_globbing.sh # Globbing, redirection, and usability (49 tests)
 │   └── test_job_control.py  # Background execution and interactive job control
 ├── images/                 # Screenshots used in this README
@@ -43,7 +43,7 @@ gcc *.c -o s3
 From the repository root:
 
 ```bash
-./testing/test_sec0_to_7.sh     # Runs all 66 tests covering Sections 0–7 (Core 70%)
+./testing/test_sec0_to_7.sh     # Runs all 68 tests covering Sections 0–7 (Core 70%)
 ./testing/test_sec8_globbing.sh # Runs 49 Section 8 regression tests
 python3 testing/test_job_control.py
 ```

@@ -11,7 +11,7 @@ int main(int argc, char *argv[]){
     // splitting line into commands and pipeline stages
     char *commands[MAX_ARGS];
     int background[MAX_ARGS];
-    char *stages[MAX_ARGS];
+    char *stages[MAX_PIPE_STAGES + 1];
 
     // subshells need a path that still works after cd
     char *resolved_path = realpath(argv[0], NULL);

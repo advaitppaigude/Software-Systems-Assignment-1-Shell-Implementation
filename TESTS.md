@@ -4,7 +4,7 @@ Every test case in the three automated test suites, grouped by feature.
 
 | Suite | Covers | Tests |
 |---|---|---|
-| [`testing/test_sec0_to_7.sh`](testing/test_sec0_to_7.sh) | Sections 0–7 (core features) | 66 |
+| [`testing/test_sec0_to_7.sh`](testing/test_sec0_to_7.sh) | Sections 0–7 (core features) | 68 |
 | [`testing/test_sec8_globbing.sh`](testing/test_sec8_globbing.sh) | Section 8 (stretch goals) | 49 |
 | [`testing/test_job_control.py`](testing/test_job_control.py) | Job control (stretch goal) | 5 |
 
@@ -29,7 +29,7 @@ Most tests run the same command in `s3` and in Bash and check that the output (a
 | 1 | Source files exist | `src/s3main.c`, `src/s3.h` and `src/s3.c` are present |
 | 2 | Clean compile | `gcc -Wall -Wextra -g s3main.c s3.c -o s3` gives no warnings |
 
-## Basic Commands & Process Lifecycle (20)
+## Basic Commands & Process Lifecycle (21)
 
 | # | Test | Checks |
 |---|---|---|
@@ -52,7 +52,8 @@ Most tests run the same command in `s3` and in Bash and check that the output (a
 | 17 | Invalid command | prints the `execvp` error, child exits, shell keeps running |
 | 18 | Several commands in a row | run and are reaped in order |
 | 19 | Quoted arguments | spaces inside `"..."` and `'...'` are kept |
-| 20 | End of piped input | shell exits with status 0 at EOF without needing `exit` |
+| 20 | Argument capacity | accepts a full argument list with trailing whitespace and rejects excess tokens before they can be dropped |
+| 21 | End of piped input | shell exits with status 0 at EOF without needing `exit` |
 
 ## Redirection `<`, `>`, `>>` (14)
 
@@ -87,7 +88,7 @@ Most tests run the same command in `s3` and in Bash and check that the output (a
 | 8 | `cd -` repeatedly | toggles between the last two directories |
 | 9 | `cd bad_folder_xyz` | error printed, directory and `cd -` target unchanged |
 
-## Pipes `|` (6)
+## Pipes `|` (7)
 
 | # | Test | Checks |
 |---|---|---|
@@ -97,6 +98,7 @@ Most tests run the same command in `s3` and in Bash and check that the output (a
 | 4 | `cat txt/phrases.txt \| sort > txt/mid_redir.txt \| wc -l` | redirection in the middle writes the file and sends EOF to the next stage |
 | 5 | `cmd \|`, `\| cmd`, `cmd \| \| cmd` | malformed pipelines rejected without crashing |
 | 6 | File descriptor leaks | shell closes every pipe end it opened |
+| 7 | 128-stage pipeline | carries output through every stage, past the old 127-stage cap |
 
 ## Batched Commands `;` (7)
 
