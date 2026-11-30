@@ -91,6 +91,7 @@ int apply_redirection(const Redirection *redir);
 
 int parse_pipe_stages(char line[], char *pipe_stages[], int *num_stages);
 void init_job_control(int top_level);
-void execute_job(char *stages[], int num_stages, int background, char shell_path[], char lwd[]);
+void execute_job(char *stages[], int num_stages, int background, const char *command,
+                 char shell_path[], char lwd[]);
 
 #endif

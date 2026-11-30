@@ -145,7 +145,7 @@
 - [x] **Signal Handling (Srivathsan - Person 2):** Ctrl+C / Ctrl+\ stop the running program but not the shell
   - [x] Shell ignores `SIGINT`/`SIGQUIT`; children reset them to `SIG_DFL` before `execvp`
   - [x] Ctrl+C while typing discards the line and shows a fresh prompt; other control keys are ignored
-- [x] **Job Control (Advait - Person 1):** Background execution (`&`) and `fg` / `bg` built-ins
+- [x] **Job Control (Advait - Person 1):** Background execution (`&`) and `fg`, `bg`, and `jobs` built-ins
 
 ### Final Code Quality & Submission Checklist (Both)
 - [x] Compile with `gcc -Wall -Wextra -g *.c -o s3` and resolve all compiler warnings

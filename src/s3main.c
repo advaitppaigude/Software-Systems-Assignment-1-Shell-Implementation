@@ -8,11 +8,12 @@ int main(int argc, char *argv[]){
     char lwd[MAX_PATH_LEN] = "";
     init_lwd(lwd);
 
+    // splitting line into commands and pipeline stages
     char *commands[MAX_ARGS];
     int background[MAX_ARGS];
     char *stages[MAX_ARGS];
 
-    // Subshells need a path that still works after cd.
+    // subshells need a path that still works after cd
     char *resolved_path = realpath(argv[0], NULL);
     char *shell_path = resolved_path != NULL ? resolved_path : argv[0];
 
@@ -30,13 +31,19 @@ int main(int argc, char *argv[]){
             continue;
         }
 
+        /*
+        copy command text before pipeline parser modifies it in place
+        the copy is what job displays
+        */
         for (int i = 0; i < command_count; i++) {
+            char command[MAX_LINE];
+            strcpy(command, commands[i]);
             int stage_count;
             if (parse_pipe_stages(commands[i], stages, &stage_count) < 0) {
                 continue;
             }
             if (stage_count > 0) {
-                execute_job(stages, stage_count, background[i], shell_path, lwd);
+                execute_job(stages, stage_count, background[i], command, shell_path, lwd);
             } else if (background[i]) {
                 fprintf(stderr, "s3: missing command before '&'\n");
             }

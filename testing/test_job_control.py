@@ -14,7 +14,7 @@ import time
 import unittest
 
 
-PROMPT = rb"s3\]\$\x1b\[0m "
+PROMPT = rb"\x1b\[0;33m\[[^\r\n]* s3\]\$\x1b\[0m "
 STARTED = rb"\[(\d+)\] (\d+)\r\n"
 
 
@@ -64,6 +64,11 @@ class ShellTerminal:
         self.expect(PROMPT)
         self.foreground_group(self.pid)
         return job_id, int(pgid)
+
+    def list_jobs(self):
+        self.send(b"jobs\n")
+        output = self.expect(rb"(?s)jobs\r\n(.*?)" + PROMPT).group(1)
+        return [line.split(maxsplit=2) for line in output.splitlines()]
 
 
 class JobControlTests(unittest.TestCase):
@@ -140,6 +145,54 @@ class JobControlTests(unittest.TestCase):
         _, pid = terminal.start_background(b"true &")
         self.wait_for_reap(pid)
         terminal.groups.discard(pid)
+        self.assertEqual(terminal.list_jobs(), [])
+
+    def test_jobs_lists_running_and_stopped_commands(self):
+        terminal = self.terminal()
+        first_id, first_pgid = terminal.start_background(b"sleep 30 &")
+        pipeline = b'sleep "40" | cat > /dev/null'
+        second_id, second_pgid = terminal.start_background(pipeline + b" &")
+
+        foreground = b'sh -c "echo job_ready; exec sleep 30"'
+        terminal.send(foreground + b"\n")
+        terminal.expect(rb"\r\njob_ready\r\n")
+        pgid = os.tcgetpgrp(terminal.fd)
+        self.assertNotEqual(pgid, terminal.pid)
+        terminal.groups.add(pgid)
+        terminal.send(b"\x1a")
+        stopped_id = terminal.expect(rb"\[(\d+)\] Stopped\r\n").group(1)
+        terminal.expect(PROMPT)
+
+        first = b"[" + first_id + b"]"
+        second = b"[" + second_id + b"]"
+        third = b"[" + stopped_id + b"]"
+        active = [
+            [first, b"Running", b"sleep 30 &"],
+            [second + b"-", b"Running", pipeline + b" &"],
+        ]
+        self.assertEqual(terminal.list_jobs(), active + [[third + b"+", b"Stopped", foreground]])
+
+        terminal.send(b"bg %" + stopped_id + b"\n")
+        terminal.expect(rb"\[" + stopped_id + rb"\] Running\r\n")
+        terminal.expect(PROMPT)
+        self.assertEqual(terminal.list_jobs(), active + [[third + b"+", b"Running", foreground + b" &"]])
+
+        terminal.send(b"fg %" + stopped_id + b"\n")
+        terminal.foreground_group(pgid)
+        terminal.send(b"\x03")
+        terminal.expect(PROMPT)
+        self.wait_for_reap(pgid)
+        terminal.groups.discard(pgid)
+        self.assertEqual(terminal.list_jobs(), [
+            [first + b"-", b"Running", b"sleep 30 &"],
+            [second + b"+", b"Running", pipeline + b" &"],
+        ])
+
+        for background_pgid in (first_pgid, second_pgid):
+            os.killpg(background_pgid, signal.SIGTERM)
+            self.wait_for_reap(-background_pgid)
+            terminal.groups.discard(background_pgid)
+        self.assertEqual(terminal.list_jobs(), [])
 
     def test_script_background_and_redirected_subshell_pipeline(self):
         with tempfile.TemporaryDirectory() as work:
@@ -150,7 +203,7 @@ class JobControlTests(unittest.TestCase):
                 input=(
                     'echo "a & b"; (cat) < input.txt | wc -c\n'
                     'cat&echo still_running; sleep 0.05\n'
-                    '(sleep 0.25 ; printf done) | cat > result.txt & fg\n'
+                    '(sleep 0.25 ; printf done) | cat > result.txt & jobs; echo job_listed; fg\n'
                     'exit\n'
                 ),
                 text=True,
@@ -162,6 +215,10 @@ class JobControlTests(unittest.TestCase):
             output = re.sub(r"\[[^]]* s3\]\$ ", "", result.stdout).splitlines()
             self.assertEqual(output[:2], ["a & b", "7"])
             self.assertIn("still_running", output)
+            listing = output[output.index("job_listed") - 1]
+            self.assertRegex(
+                listing, r"^\[\d+\]\+ +Running +\(sleep 0\.25 ; printf done\) \| cat > result\.txt &$"
+            )
             self.assertEqual(Path(work, "result.txt").read_text(), "done")
 
 

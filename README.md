@@ -144,7 +144,7 @@ What gets completed depends on where the word is:
 - **Commands:** if the word is at the start of the line, or straight after `;`, `|` or `(`, and has no `/` in it.
 - **Files:** everywhere else, e.g. `cat txt/ph` → `cat txt/phrases.txt`. After `cd` only folders are offered (using `GLOB_MARK`, which adds a `/` to folder names), e.g. `cd t` → `cd txt/`.
 
-**Commands** are found by searching every folder in the user's `$PATH` (`collect_path_commands`). The `PATH` string is copied with `strdup` and split on `:` with `strtok_r`, then each folder is read with `opendir`/`readdir`. A file is kept if its name starts with what was typed and `access(path, X_OK)` says it can be run. `cd` and `exit` are added by hand since they are built into the shell, not programs on `$PATH`. The matches are sorted alphabetically with `qsort`, and duplicates (the same program in two `$PATH` folders) are removed.
+**Commands** are found by searching every folder in the user's `$PATH` (`collect_path_commands`). The `PATH` string is copied with `strdup` and split on `:` with `strtok_r`, then each folder is read with `opendir`/`readdir`. A file is kept if its name starts with what was typed and `access(path, X_OK)` says it can be run. The shell also adds its built-ins (`cd`, `exit`, `fg`, `bg`, and `jobs`). The matches are sorted alphabetically with `qsort`, and duplicates (the same program in two `$PATH` folders) are removed.
 
 **Files** use globbing: a `*` is added to the end of the typed word and passed to `glob()`:
 
@@ -196,9 +196,12 @@ While the user is typing, the terminal is in raw mode for history and tab comple
 
 Job control allows the user to run a command, pipeline, or subshell in the background with `&`, for example `sleep 30 | cat &`. The shell prints `[job-id] pgid` and is ready for the next command. In a foreground job, Ctrl+Z stops the job and returns the prompt.
 
+- `jobs` lists active jobs with their job number, `Running` or `Stopped` state, and command text. `+` marks the newest listed job and `-` marks the previous one.
 - `fg` brings the latest job to the foreground and resumes it if stopped.
 - `bg` resumes the latest stopped job in the background.
 - `fg %2` and `bg %2` select job 2 explicitly.
+
+The shell saves the command text before splitting it into pipeline stages. `jobs` refreshes the job table before printing it so completed jobs are removed and the listed states reflect any recent changes.
 
 When the shell has a controlling terminal, `setpgid()` puts every stage of a job in the same process group, so Ctrl+Z and Ctrl+C reach the whole pipeline.
 A separate launch pipe holds the children until the group is ready and, for a foreground job, the shell has handed over the terminal with `tcsetpgrp()`. This keeps a command such as `cat` from trying to read the terminal too early.
