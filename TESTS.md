@@ -6,7 +6,7 @@ Every test case in the three automated test suites, grouped by feature.
 |---|---|---|
 | [`testing/test_sec0_to_7.sh`](testing/test_sec0_to_7.sh) | Sections 0–7 (core features) | 66 |
 | [`testing/test_sec8_globbing.sh`](testing/test_sec8_globbing.sh) | Section 8 (stretch goals) | 49 |
-| [`testing/test_job_control.py`](testing/test_job_control.py) | Job control (stretch goal) | 4 |
+| [`testing/test_job_control.py`](testing/test_job_control.py) | Job control (stretch goal) | 5 |
 
 Run them from the repository root:
 
@@ -222,11 +222,12 @@ Most tests run the same command in `s3` and in Bash and check that the output (a
 
 These tests run `s3` in a pseudo-terminal and check which process group owns the terminal (`tcgetpgrp`), so they confirm the terminal is really handed to the job and back to the shell.
 
-## Background Jobs, `fg` & `bg` (4)
+## Background Jobs, `jobs`, `fg` & `bg` (5)
 
 | # | Test | Checks |
 |---|---|---|
 | 1 | `sh -c "...; exec sleep 30" \| cat &`, then `fg %N`, Ctrl+Z, `bg`, `fg`, Ctrl+C | background pipeline prints `[N] pgid`; `fg %N` gives it the terminal; Ctrl+Z prints `[N] Stopped` and returns the prompt; `bg` prints `[N] Running`; `fg` then Ctrl+C ends the whole pipeline and the shell takes the terminal back |
 | 2 | `(cat) &`, then `fg` and type a line | a subshell brought to the foreground can read from the terminal; Ctrl+D ends it and it is cleaned up |
-| 3 | `true &` | a finished background job is reaped while the shell sits at the prompt, with no zombie left |
-| 4 | Script: `echo "a & b"; (cat) < input.txt \| wc -c`, `cat&echo still_running`, `(sleep 0.25 ; printf done) \| cat > result.txt & fg` | quoted `&` is not a background marker; background jobs work without a terminal; `fg` waits for a background subshell pipeline that writes a file |
+| 3 | `true &` | a finished background job is reaped at the prompt and disappears from `jobs` |
+| 4 | Script with `echo "a & b"`, `(cat) < input.txt \| wc -c`, and `(sleep 0.25 ; printf done) \| cat > result.txt & jobs; echo job_listed; fg` | quoted `&` stays literal, background jobs work without a terminal, `jobs` prints in command order, and `fg` waits for the pipeline to write the output file |
+| 5 | `jobs` with several running and stopped jobs | shows job numbers, markers, states, and command text, and updates after `bg` and `fg` |

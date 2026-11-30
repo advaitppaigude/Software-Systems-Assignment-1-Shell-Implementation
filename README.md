@@ -238,7 +238,6 @@ At startup `realpath(argv[0])` saves the full path of the running `s3`. Without 
 | Only one redirection per direction | `ls > a > b` | rejected with the error `multiple redirection tokens`; Bash would create both files and write to the last |
 | No cursor movement while typing | ← / →, Home, End, Delete | keys are ignored (no stray characters); only Backspace edits the line |
 | History is not saved | restart `s3` | history starts empty each session |
-| No `jobs` command | `jobs` | `execvp: No such file or directory`; `fg %N` / `bg %N` work, but job numbers are only shown when a job starts |
 | `exit` ignores a status code | `exit 3` | the shell exits with status 0 |
 
 ---
