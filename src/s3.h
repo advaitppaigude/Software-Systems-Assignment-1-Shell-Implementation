@@ -62,7 +62,7 @@ typedef struct {
 //Shell I/O and related functions (add more as appropriate)
 void read_command_line(char line[], char lwd[]);
 void construct_shell_prompt(char shell_prompt[], char lwd[]);
-void parse_command(char line[], char *args[], int *argsc);
+void parse_command(char line[], char *args[], int *argsc, RedirectType operators[]);
 
 // ===========================================================================
 // Srivathsan code
@@ -78,7 +78,7 @@ void run_cd(char *args[], int argsc, char lwd[]);
 int parse_command_list(char line[], char *commands[], int background[], int *count);
 
 // helper function for expanding glob wildcard inputs (* and ?); tokens with quoted[i] set are left literal
-void expand_globs(char *args[], int *argsc, const int quoted[]);
+void expand_globs(char *args[], int *argsc, const int quoted[], RedirectType operators[]);
 
 // helper functions for history features
 void add_to_history(char line[]);
@@ -86,7 +86,7 @@ void add_to_history(char line[]);
 // Advait code 
 // ===========================================================================
 
-int parse_redirection(char *args[], int *argsc, Redirection *redir);
+int parse_redirection(char *args[], int *argsc, const RedirectType operators[], Redirection *redir);
 int apply_redirection(const Redirection *redir);
 
 int parse_pipe_stages(char line[], char *pipe_stages[], int *num_stages);

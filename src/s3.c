@@ -379,7 +379,7 @@ void read_command_line(char line[], char lwd[]){
 }
 
 //Tokenizes line into token_buf (splitting whitespace and unquoted <, >, >> while preserving quoted text)
-void parse_command(char line[], char *args[], int *argsc){
+void parse_command(char line[], char *args[], int *argsc, RedirectType operators[]){
     static char token_buf[MAX_LINE * 2];
     int quoted[MAX_ARGS]; // quoted[k] = 1 if token k contained quotes (so it must not be glob-expanded)
     size_t buf_pos = 0;
@@ -393,14 +393,19 @@ void parse_command(char line[], char *args[], int *argsc){
         if (line[i] == '\0'){
             break;
         }
-        quoted[*argsc] = 0;
-        args[*argsc] = &token_buf[buf_pos];
+        int token = *argsc;
+        quoted[token] = 0;
+        // start as a normal word and only mark operators seen outside quotes
+        operators[token] = REDIR_NONE;
+        args[token] = &token_buf[buf_pos];
         (*argsc)++;
         if (line[i] == '<' || line[i] == '>'){ //check for redirection also handles multiple directions
+            operators[token] = line[i] == '<' ? REDIR_INPUT : REDIR_OUTPUT;
             token_buf[buf_pos] = line[i];
             buf_pos++;
             i++;
             if (line[i - 1] == '>' && line[i] == '>' && buf_pos < sizeof(token_buf) - 1){// check for >>
+                operators[token] = REDIR_APPEND;
                 token_buf[buf_pos] = line[i];
                 buf_pos++;
                 i++;
@@ -411,11 +416,11 @@ void parse_command(char line[], char *args[], int *argsc){
             while ((line[i] != '\0') && (buf_pos < (sizeof(token_buf) - 1))){
                 if (line[i] == '\'' && !in_double){
                     in_single = !in_single;
-                    quoted[*argsc - 1] = 1;
+                    quoted[token] = 1;
                     i++;
                 }else if (line[i] == '"' && !in_single){
                     in_double = !in_double;
-                    quoted[*argsc - 1] = 1;
+                    quoted[token] = 1;
                     i++;
                 }else if (!in_single && !in_double && ((line[i] == ' ') || (line[i] == '\t') || (line[i] == '<') || (line[i] == '>'))){
                     break;
@@ -432,7 +437,7 @@ void parse_command(char line[], char *args[], int *argsc){
 
     args[*argsc] = NULL; //args must be null terminated
 
-    expand_globs(args, argsc, quoted);
+    expand_globs(args, argsc, quoted, operators);
 }
 
 void init_lwd(char lwd[]){
@@ -595,9 +600,10 @@ static int prepare_subshell_command(char line[], char shell_path[], char *args[]
     }
     line[end] = '\0';
     char *trailing_args[MAX_ARGS];
+    RedirectType operators[MAX_ARGS];
     int trailing_count; // command only valid if trailing_count == 0 after removing redirections
-    parse_command(&line[end + 1], trailing_args, &trailing_count);
-    if (parse_redirection(trailing_args, &trailing_count, redir) < 0){
+    parse_command(&line[end + 1], trailing_args, &trailing_count, operators);
+    if (parse_redirection(trailing_args, &trailing_count, operators, redir) < 0){
         return -1;
     }
     if (trailing_count > 0){
@@ -610,7 +616,7 @@ static int prepare_subshell_command(char line[], char shell_path[], char *args[]
     return 1;
 }
 
-void expand_globs(char *args[], int *argsc, const int quoted[]){
+void expand_globs(char *args[], int *argsc, const int quoted[], RedirectType operators[]){
     static char *glob_allocs[MAX_ARGS];
     static int glob_alloc_count = 0;
     for (int i = 0; i < glob_alloc_count; i++) {
@@ -620,6 +626,8 @@ void expand_globs(char *args[], int *argsc, const int quoted[]){
 
     // create new copy of args and argsc to store glob outputs
     char *new_args[MAX_ARGS];
+    // keep operator types lined up with args when a pattern expands to multiple words
+    RedirectType new_operators[MAX_ARGS];
     int new_argsc = 0;
     for (int i = 0; ((i < *argsc) && (new_argsc < MAX_ARGS - 1)); i++){ // loop through each token
         glob_t results;
@@ -631,6 +639,8 @@ void expand_globs(char *args[], int *argsc, const int quoted[]){
                         glob_allocs[glob_alloc_count] = dup;
                         glob_alloc_count++;
                         new_args[new_argsc] = dup; // append args with glob results
+                        // a glob result stays a word even if its name is >
+                        new_operators[new_argsc] = REDIR_NONE;
                         new_argsc++;
                     }
                 }
@@ -638,6 +648,7 @@ void expand_globs(char *args[], int *argsc, const int quoted[]){
             }
         }else{
             new_args[new_argsc] = args[i]; // quoted or no wildcard: keep the token literally
+            new_operators[new_argsc] = operators[i];
             new_argsc++;
         }
     }
@@ -645,6 +656,7 @@ void expand_globs(char *args[], int *argsc, const int quoted[]){
     //update args and argsc 
     for (int i = 0; i < new_argsc; i++) { 
         args[i] = new_args[i];
+        operators[i] = new_operators[i];
     }
     *argsc = new_argsc;
 
@@ -679,27 +691,26 @@ static void reset_redirection(Redirection *redir) {
     redir->output_type = REDIR_NONE;
 }
 
-int parse_redirection(char *args[], int *argsc, Redirection *redir) {
+int parse_redirection(char *args[], int *argsc, const RedirectType operators[], Redirection *redir) {
     reset_redirection(redir);
 
     int new_argsc = 0;
     for (int i = 0; i < *argsc; i++) {
-        int comp_output = strcmp(">", args[i]);
-        int comp_input = strcmp("<", args[i]);
-        int comp_append = strcmp(">>", args[i]);
+        // use the saved type because a quoted '>' has already lost its quotes here
+        RedirectType operator = operators[i];
 
-        if (comp_output == 0 || comp_input == 0 || comp_append == 0) {
+        if (operator != REDIR_NONE) {
             if (i + 1 >= *argsc) { // no filename given
                 reset_redirection(redir);
                 fprintf(stderr, "missing redirection filename \n");
                 return -1;
             }
-            if (strcmp(">", args[i + 1]) == 0 || strcmp("<", args[i + 1]) == 0 || strcmp(">>", args[i + 1]) == 0) {
+            if (operators[i + 1] != REDIR_NONE) {
                 reset_redirection(redir);
                 fprintf(stderr, "cannot provide redirection operator as filename \n");
                 return -1;
             }
-            if (comp_input == 0) {
+            if (operator == REDIR_INPUT) {
                 if (redir->input_file != NULL) {
                     reset_redirection(redir);
                     fprintf(stderr, "multiple redirection tokens \n");
@@ -713,7 +724,7 @@ int parse_redirection(char *args[], int *argsc, Redirection *redir) {
                     return -1;
                 }
                 redir->output_file = args[i + 1];
-                redir->output_type = (comp_output == 0) ? REDIR_OUTPUT : REDIR_APPEND;
+                redir->output_type = operator;
             }
             i++; // skip filename token
         } else {
@@ -1227,8 +1238,9 @@ subshell uses path to s3 and the command inside parentheses as its two args
 static int prepare_stage(char *stage, char shell_path[], char *args[], int *argsc, Redirection *redir) {
     int subshell = prepare_subshell_command(stage, shell_path, args, redir);
     if (subshell == 0) {
-        parse_command(stage, args, argsc);
-        return parse_redirection(args, argsc, redir);
+        RedirectType operators[MAX_ARGS];
+        parse_command(stage, args, argsc, operators);
+        return parse_redirection(args, argsc, operators, redir);
     }
     *argsc = 2;
     return subshell;

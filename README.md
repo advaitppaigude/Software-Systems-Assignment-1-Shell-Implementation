@@ -105,7 +105,7 @@ This is done by searching for `<` and `>`/`>>` separately and storing each filen
 
 Main functions:
 
-- `parse_redirection`: scans the arguments for `<`, `>` and `>>`, stores the filenames in the `Redirection` struct, and removes the operators and filenames from `args` so only the program and its arguments are passed to `execvp`. It rejects a missing filename and two redirections of the same direction (e.g. `< a < b`).
+- `parse_redirection` uses the operator types recorded by the tokenizer. Quoted operators and glob matches remain ordinary words. The function stores the filenames in the `Redirection` struct and removes the operators and filenames from `args` before `execvp`. It rejects a missing filename and two redirections of the same direction (e.g. `< a < b`).
 - `apply_redirection`: runs in the child process before `execvp`. It `open`s each file and uses `dup2` to connect it to `STDIN_FILENO` or `STDOUT_FILENO`, then `close`s the original descriptor.
 
 #### Ring buffered history

@@ -209,7 +209,7 @@ Most tests run the same command in `s3` and in Bash and check that the output (a
 
 | # | Test | Checks |
 |---|---|---|
-| 1 | `echo alpha>f`, `echo beta>>f`, `cat<f`, `(echo sub)>f`, `echo "a>b"` | redirection works without spaces; quoted `>` is not a redirection |
+| 1 | `echo alpha>f`, `echo beta>>f`, `cat<f`, `(echo sub)>f`, `echo '>'` | redirection works without spaces, and quoted operators and glob matches can be used as literal arguments or filenames |
 | 2 | `sort < txt/phrases.txt > out.txt` | input and output together |
 | 3 | `sort > out.txt < txt/phrases.txt` | same, in reverse order |
 | 4 | `head -n 3 < txt/phrases.txt >> out.txt` | input and append together |

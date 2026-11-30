@@ -737,10 +737,14 @@ section "8. Unspaced & Combined Input/Output Redirection"
 # Test: Unspaced '>', '>>', '<', subshell redirection, and quoted '>' literal
 OUT_UNSPACED=$(run_s3_in_dir "$TEST_TMP" "echo alpha>unspaced.txt\necho beta>>unspaced.txt\ncat<unspaced.txt\n(echo sub_unspaced)>sub_unspaced.txt\ncat sub_unspaced.txt\necho \"a>b\"\nexit" | strip_prompts)
 EXPECTED_UNSPACED=$'alpha\nbeta\nsub_unspaced\na>b'
-if [[ "$OUT_UNSPACED" == "$EXPECTED_UNSPACED" ]]; then
-    pass "Unspaced redirection ('>', '>>', '<', '(...)>file') and quoted 'a>b' work properly"
+QUOTED_OPERATORS="$TEST_TMP/quoted-operators"
+mkdir "$QUOTED_OPERATORS"
+OUT_QUOTED_OPERATORS=$(run_s3_in_dir "$QUOTED_OPERATORS" "echo '>'\necho '<' '>>' | cat\n(echo literal_filename)> \">\"\ncat < '>'\ncat < ?\necho ?\nexit" 2>&1 | strip_prompts)
+EXPECTED_QUOTED_OPERATORS=$'>\n< >>\nliteral_filename\nliteral_filename\n>'
+if [[ "$OUT_UNSPACED" == "$EXPECTED_UNSPACED" && "$OUT_QUOTED_OPERATORS" == "$EXPECTED_QUOTED_OPERATORS" ]]; then
+    pass "Unspaced redirection and quoted operator arguments and filenames work properly"
 else
-    fail "Unspaced redirection test failed" "Expected: '$EXPECTED_UNSPACED', Got: '$OUT_UNSPACED'"
+    fail "Unspaced or quoted redirection test failed" "Unspaced: '$OUT_UNSPACED', Quoted: '$OUT_QUOTED_OPERATORS'"
 fi
 
 # Test: Combined '<' and '>' redirection (normal order)
