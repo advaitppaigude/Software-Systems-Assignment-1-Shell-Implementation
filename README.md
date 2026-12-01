@@ -255,6 +255,6 @@ At startup `realpath(argv[0])` saves the full path of the running `s3`. Without 
 |---|---|
 | **Both** | Section 1 basic command execution (pair programmed) |
 | **Advait** | combined redirection (`<`, `>`, `>>`), pipes of any length, subshells inside pipelines, job control, process-management tests |
-|` **Ssssdsrivathsan** | `cd` and prompt, batched commands (`;`), subshells and nesting, globbing, history, tab completion, custom prompt, signal handling |
+| **Srivathsan** | `cd` and prompt, batched commands (`;`), subshells and nesting, globbing, history, tab completion, custom prompt, signal handling |
 
 See [TASKS.md](TASKS.md) for the full task-by-task breakdown.
