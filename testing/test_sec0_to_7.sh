@@ -73,18 +73,23 @@ compare_cmd() {
 # ==============================================================================
 section "0. Sprint 0 — Setup & Compilation"
 
-if [[ -f "$SRC_DIR/s3main.c" && -f "$SRC_DIR/s3.h" && -f "$SRC_DIR/s3.c" ]]; then
-    pass "Core source files exist (src/s3main.c, src/s3.h, src/s3.c)"
+SOURCE_FILES=(s3main.c s3.h prompt.c input.c history.c tab_completion.c parser.c globbing.c redirection.c subshell.c cd.c jobs.c)
+MISSING_SOURCES=()
+for source_file in "${SOURCE_FILES[@]}"; do
+    [[ -f "$SRC_DIR/$source_file" ]] || MISSING_SOURCES+=("$source_file")
+done
+if [[ ${#MISSING_SOURCES[@]} -eq 0 ]]; then
+    pass "All source files exist (s3main.c, s3.h and the 10 feature files in src/)"
 else
-    fail "Missing core source files in src/"
+    fail "Missing source files in src/" "Missing: ${MISSING_SOURCES[*]}"
     exit 1
 fi
 
-COMPILE_OUT=$(cd "$SRC_DIR" && gcc -Wall -Wextra -g s3main.c s3.c -o s3 2>&1)
+COMPILE_OUT=$(cd "$SRC_DIR" && gcc -Wall -Wextra -g *.c -o s3 2>&1)
 COMPILE_RC=$?
 
 if [[ $COMPILE_RC -eq 0 && -x "$SRC_DIR/s3" ]]; then
-    pass "Compiles cleanly with 'gcc -Wall -Wextra -g s3main.c s3.c -o s3'"
+    pass "Compiles cleanly with 'gcc -Wall -Wextra -g *.c -o s3'"
 else
     fail "Compilation failed" "$COMPILE_OUT"
     exit 1
@@ -463,7 +468,12 @@ int main(void) {
 }
 EOF
 
-if gcc -Wall -Wextra -I"$SRC_DIR" "$TEST_TMP/batch_paren_test.c" "$SRC_DIR/s3.c" -o "$TEST_TMP/batch_paren_test" 2>/dev/null && "$TEST_TMP/batch_paren_test"; then
+# link against every source file except s3main.c, since the test program has its own main()
+SHELL_LIB_SOURCES=()
+for source_file in "$SRC_DIR"/*.c; do
+    [[ "$(basename "$source_file")" != "s3main.c" ]] && SHELL_LIB_SOURCES+=("$source_file")
+done
+if gcc -Wall -Wextra -I"$SRC_DIR" "$TEST_TMP/batch_paren_test.c" "${SHELL_LIB_SOURCES[@]}" -o "$TEST_TMP/batch_paren_test" 2>/dev/null && "$TEST_TMP/batch_paren_test"; then
     pass "Parenthesis-aware splitting: ';' inside '(...)' is not split prematurely"
 else
     fail "Parenthesis-aware splitting check failed"

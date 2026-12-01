@@ -62,11 +62,11 @@ strip_prompts() {
 # ==============================================================================
 section "1. Section 8 Stretch Goals — Compilation"
 
-COMPILE_OUT=$(cd "$SRC_DIR" && gcc -Wall -Wextra -g s3main.c s3.c -o s3 2>&1)
+COMPILE_OUT=$(cd "$SRC_DIR" && gcc -Wall -Wextra -g *.c -o s3 2>&1)
 COMPILE_RC=$?
 
 if [[ $COMPILE_RC -eq 0 && -x "$SRC_DIR/s3" ]]; then
-    pass "Compiles cleanly with 'gcc -Wall -Wextra -g s3main.c s3.c -o s3'"
+    pass "Compiles cleanly with 'gcc -Wall -Wextra -g *.c -o s3'"
 else
     fail "Compilation failed" "$COMPILE_OUT"
     exit 1
@@ -109,13 +109,13 @@ fi
 # ==============================================================================
 section "3. Wildcard Globbing — '?' & Combined '*'/'?' Patterns"
 
-# Test 4: '?' matches any single character ('s?.c' -> 's3.c')
-OUT_Q_C=$(run_s3_raw "echo s?.c\nexit" | strip_prompts)
-EXPECTED_Q_C=$(cd "$SRC_DIR" && bash -c "echo s?.c")
+# Test 4: '?' matches any single character ('??.c' -> 'cd.c')
+OUT_Q_C=$(run_s3_raw "echo ??.c\nexit" | strip_prompts)
+EXPECTED_Q_C=$(cd "$SRC_DIR" && bash -c "echo ??.c")
 if [[ "$OUT_Q_C" == "$EXPECTED_Q_C" ]]; then
-    pass "'echo s?.c' expands single-character '?' to '$EXPECTED_Q_C'"
+    pass "'echo ??.c' expands single-character '?' to '$EXPECTED_Q_C'"
 else
-    fail "'echo s?.c' failed" "Expected: '$EXPECTED_Q_C', Got: '$OUT_Q_C'"
+    fail "'echo ??.c' failed" "Expected: '$EXPECTED_Q_C', Got: '$OUT_Q_C'"
 fi
 
 # Test 5: '?' in file extension ('s3.?' -> 's3.c s3.h')
@@ -184,13 +184,16 @@ else
     fail "Globbing inside subshell & batch failed" "Expected:\n$EXPECTED_GLOB_SUB\nGot:\n$OUT_GLOB_SUB"
 fi
 
-# Test 12: Large glob expansion ('echo /usr/bin/*') stays bounded within MAX_ARGS without crashing
-OUT_GLOB_LARGE=$(run_s3_raw "echo /usr/bin/*\nexit" | strip_prompts)
-RC_GLOB_LARGE=$?
-if [[ $RC_GLOB_LARGE -eq 0 && -n "$OUT_GLOB_LARGE" ]]; then
-    pass "Large glob expansion ('echo /usr/bin/*') stays safely bounded within MAX_ARGS"
+# Test 12: A glob that expands past MAX_ARGS is rejected instead of silently dropping the rest of the command.
+# 200 files are created so '*' overflows; the '> out.txt' after it must not be lost (the command must not run at all).
+BIG_GLOB_DIR="$TEST_TMP/big-glob"
+mkdir -p "$BIG_GLOB_DIR"
+for n in $(seq 1 200); do : > "$BIG_GLOB_DIR/f$n.txt"; done
+OUT_GLOB_LARGE=$(run_s3_in_dir "$BIG_GLOB_DIR" "echo * > out.txt\necho survived\nexit" 2>&1 | strip_prompts)
+if [[ "$OUT_GLOB_LARGE" == *"too many arguments after expanding"* && "$OUT_GLOB_LARGE" == *"survived"* && ! -e "$BIG_GLOB_DIR/out.txt" ]]; then
+    pass "Glob expanding past MAX_ARGS ('echo * > out.txt' with 200 files) is rejected, nothing runs, shell continues"
 else
-    fail "Large glob expansion failed (rc=$RC_GLOB_LARGE)"
+    fail "Oversized glob expansion was not rejected" "Got: '$OUT_GLOB_LARGE'"
 fi
 
 # Test 13: Double-quoted pattern is NOT expanded ('echo "*.c"' -> '*.c')
@@ -244,6 +247,33 @@ else
     fail "'cd ~' expansion failed" "Expected:\n$EXPECTED_CD_TILDE\nGot:\n$OUT_CD_TILDE"
 fi
 
+# Test 19: Unsupported fd-duplication redirections ('2>&1', '>&', '&>') are rejected, not split at '&' into a background job
+OUT_FD_DUP=$(run_s3_raw "echo hi 2>&1\necho a >& /dev/null\necho b &> /dev/null\necho survived\nexit" 2>&1 | strip_prompts)
+EXPECTED_FD_DUP=$'s3: redirections like \'2>&1\', \'>&\' and \'&>\' are unsupported\ns3: redirections like \'2>&1\', \'>&\' and \'&>\' are unsupported\ns3: redirections like \'2>&1\', \'>&\' and \'&>\' are unsupported\nsurvived'
+if [[ "$OUT_FD_DUP" == "$EXPECTED_FD_DUP" ]]; then
+    pass "'2>&1', '>&' and '&>' are rejected with an error instead of starting a background job"
+else
+    fail "fd-duplication redirection handling failed" "Expected:\n$EXPECTED_FD_DUP\nGot:\n$OUT_FD_DUP"
+fi
+
+# Test 20: An unclosed '(' is a syntax error, so a later ';' is not silently swallowed
+OUT_UNCLOSED_PAREN=$(run_s3_raw "echo :( ; echo second\necho survived\nexit" 2>&1 | strip_prompts)
+EXPECTED_UNCLOSED_PAREN=$'s3: syntax error: unclosed \'(\'\nsurvived'
+if [[ "$OUT_UNCLOSED_PAREN" == "$EXPECTED_UNCLOSED_PAREN" ]]; then
+    pass "Unclosed '(' ('echo :( ; echo second') is reported as a syntax error"
+else
+    fail "Unclosed '(' handling failed" "Expected:\n$EXPECTED_UNCLOSED_PAREN\nGot:\n$OUT_UNCLOSED_PAREN"
+fi
+
+# Test 21: An unterminated quote is reported instead of taking the rest of the line as one argument
+OUT_UNCLOSED_QUOTE=$(run_s3_raw "echo \"hello; echo x\necho 'abc\necho survived\nexit" 2>&1 | strip_prompts)
+EXPECTED_UNCLOSED_QUOTE=$'s3: unterminated double quote\ns3: unterminated single quote\nsurvived'
+if [[ "$OUT_UNCLOSED_QUOTE" == "$EXPECTED_UNCLOSED_QUOTE" ]]; then
+    pass "Unterminated double and single quotes are reported as errors"
+else
+    fail "Unterminated quote handling failed" "Expected:\n$EXPECTED_UNCLOSED_QUOTE\nGot:\n$OUT_UNCLOSED_QUOTE"
+fi
+
 # ==============================================================================
 # 5. Usability Enhancements: Enhanced Custom Prompt
 # ==============================================================================
@@ -294,6 +324,20 @@ os.write(master, b"exit\n")
 proc.wait(timeout=2)
 os.close(master)
 
+# Separate run with HOME set to an empty string: every path would "start with" HOME,
+# so the prompt must show the full path in /tmp instead of shortening it to '~/tmp'
+master2, slave2 = pty.openpty()
+empty_home_env = dict(os.environ, HOME="")
+proc2 = subprocess.Popen([os.path.join(src_dir, "s3")], cwd="/tmp", env=empty_home_env,
+                         stdin=slave2, stdout=slave2, stderr=slave2, close_fds=True)
+os.close(slave2)
+master_saved, master = master, master2
+empty_home_prompt = read_available()
+os.write(master, b"exit\n")
+proc2.wait(timeout=2)
+os.close(master2)
+master = master_saved
+
 user = os.environ.get("USER", "user")
 host = os.uname().nodename
 home = os.environ.get("HOME", "")
@@ -302,6 +346,7 @@ expected_tilde = "~" + src_dir[len(home):] if home and src_dir.startswith(home) 
 print("USER_HOST_OK=" + str(f"{user}@{host}" in initial_prompt))
 print("TILDE_OK=" + str(expected_tilde in initial_prompt and (not home or home not in initial_prompt)))
 print("TMP_PATH_OK=" + str(":\x1b[1;34m/tmp\x1b[0;33m" in after_cd_tmp))
+print("EMPTY_HOME_OK=" + str(":\x1b[1;34m/tmp\x1b[0;33m" in empty_home_prompt and "~" not in empty_home_prompt))
 print("ANSI_COLOR_OK=" + str(
     "\x1b[0;33m[" in initial_prompt and
     "\x1b[1;32m" in initial_prompt and
@@ -327,6 +372,12 @@ if grep -q "TMP_PATH_OK=True" <<< "$PROMPT_PTY_OUT"; then
     pass "Interactive TTY prompt displays full path outside \$HOME (e.g., '/tmp' after 'cd /tmp')"
 else
     fail "Interactive TTY prompt failed to display '/tmp' outside \$HOME" "$PROMPT_PTY_OUT"
+fi
+
+if grep -q "EMPTY_HOME_OK=True" <<< "$PROMPT_PTY_OUT"; then
+    pass "Empty \$HOME does not shorten every path to '~' (prompt shows '/tmp' with HOME=\"\")"
+else
+    fail "Prompt with empty \$HOME failed" "$PROMPT_PTY_OUT"
 fi
 
 if grep -q "ANSI_COLOR_OK=True" <<< "$PROMPT_PTY_OUT"; then
@@ -559,10 +610,18 @@ fi
 # ==============================================================================
 section "7. Usability Enhancements — Interactive Tab Completion (TAB)"
 
-TAB_PTY_OUT=$(python3 - "$SRC_DIR" << 'EOF'
+# Fixed set of files for the multi-match tests, so they don't depend on which source files exist in src/
+TAB_FIXTURE="$TEST_TMP/tab-fixture"
+mkdir -p "$TAB_FIXTURE"
+: > "$TAB_FIXTURE/demo.c"
+: > "$TAB_FIXTURE/demo.h"
+: > "$TAB_FIXTURE/demo_main.c"
+
+TAB_PTY_OUT=$(python3 - "$SRC_DIR" "$TAB_FIXTURE" << 'EOF'
 import os, sys, pty, time, select, subprocess
 
 src_dir = sys.argv[1]
+fixture_dir = sys.argv[2]  # contains demo.c, demo.h and demo_main.c
 master, slave = pty.openpty()
 proc = subprocess.Popen(
     [os.path.join(src_dir, "s3")],
@@ -602,14 +661,19 @@ out_single_tab = send_and_read(b"wc -l txt/ph\t\n")
 out_tab_hist = send_and_read(b"\x1b[A")
 send_and_read(b"\n")
 
-# 3. Multi-match Tab completion: first Tab on 'echo s3.' only beeps (no list); second Tab lists 's3.c s3.h ',
-#    redraws prompt + 'echo s3.', then type 'c\n'
-out_first_tab = send_and_read(b"echo s3.\t")
+# Tests 3 and 3b run in the fixture folder (demo.c, demo.h, demo_main.c), then return to src/
+send_and_read(b'cd "' + fixture_dir.encode() + b'"\n')  # quoted: paths may contain spaces
+
+# 3. Multi-match Tab completion: first Tab on 'echo demo.' only beeps (no list); second Tab lists 'demo.c demo.h ',
+#    redraws prompt + 'echo demo.', then type 'c\n'
+out_first_tab = send_and_read(b"echo demo.\t")
 out_multi_tab = send_and_read(b"\t")
 out_multi_finish = send_and_read(b"c\n")
 
-# 3b. Common-prefix completion: 'echo s\t' fills in the shared prefix 's3' of s3.c, s3.h and s3main.c
-out_prefix_tab = send_and_read(b"echo s\t\n")
+# 3b. Common-prefix completion: 'echo d\t' fills in the shared prefix 'demo' of demo.c, demo.h and demo_main.c
+out_prefix_tab = send_and_read(b"echo d\t\n")
+
+send_and_read(b'cd "' + src_dir.encode() + b'"\n')
 
 # 4. Single-match command Tab completion at start of line: 'whoa\t\n' -> completes to 'whoami'
 out_cmd_single = send_and_read(b"whoa\t\n")
@@ -626,7 +690,13 @@ out_cmd_paren = send_and_read(b"( whoa\t)\n")
 # 6b. $PATH search: 'printen\t' completes to 'printenv', which was never in the old fixed command list
 out_cmd_path = send_and_read(b"printen\t HOME\n")
 
-# 6c. Tab after 'cd' only offers directories: 'cd s\t' offers nothing (s3.c etc. are files), 'cd t\t' -> 'cd txt/'
+# 6d. Built-in commands are offered by Tab too: 'job\t' -> 'jobs' (runs with no output),
+#     and 'fg\t\t' lists the built-in 'fg' alongside programs from $PATH such as 'fgrep'
+out_builtin_single = send_and_read(b"job\t\n")
+out_builtin_list = send_and_read(b"fg\t\t")
+send_and_read(b"\x03")
+
+# 6c. Tab after 'cd' only offers directories: 'cd s\t' offers nothing (s3main.c, subshell.c are files), 'cd t\t' -> 'cd txt/'
 out_cd_files = send_and_read(b"cd s\t\t")
 send_and_read(b"\x03")
 out_cd_dir = send_and_read(b"cd t\t\n")
@@ -642,16 +712,19 @@ os.close(master)
 whoami_expected = subprocess.check_output(["whoami"], text=True).strip()
 print("SINGLE_TAB_OK=" + str("200 txt/phrases.txt" in out_single_tab))
 print("TAB_HIST_OK=" + str("wc -l txt/phrases.txt" in out_tab_hist))
-print("FIRST_TAB_BEEP_OK=" + str("\a" in out_first_tab and "s3.c s3.h " not in out_first_tab))
-print("MULTI_LIST_OK=" + str("s3.c s3.h " in out_multi_tab and "echo s3." in out_multi_tab))
-print("PREFIX_TAB_OK=" + str("echo s3" in out_prefix_tab and "\ns3" in out_prefix_tab.replace("\r", "")))
-print("MULTI_FINISH_OK=" + str("s3.c" in out_multi_finish.splitlines()[1] if len(out_multi_finish.splitlines()) > 1 else False))
+print("FIRST_TAB_BEEP_OK=" + str("\a" in out_first_tab and "demo.c demo.h " not in out_first_tab))
+print("MULTI_LIST_OK=" + str("demo.c demo.h " in out_multi_tab and "echo demo." in out_multi_tab))
+print("PREFIX_TAB_OK=" + str("echo demo" in out_prefix_tab and "\ndemo" in out_prefix_tab.replace("\r", "")))
+print("MULTI_FINISH_OK=" + str("demo.c" in out_multi_finish.splitlines()[1] if len(out_multi_finish.splitlines()) > 1 else False))
 print("CMD_SINGLE_OK=" + str("whoami" in out_cmd_single and whoami_expected in out_cmd_single))
 print("CMD_MULTI_OK=" + str("who whoami " in out_cmd_multi and out_cmd_multi.count("whoami ") == 1))
 print("CMD_SEMI_OK=" + str("whoami" in out_cmd_semi and "hi" in out_cmd_semi and whoami_expected in out_cmd_semi))
 print("CMD_PIPE_OK=" + str("echo pipe_ok | whoami" in out_cmd_pipe and whoami_expected in out_cmd_pipe))
 print("CMD_PATH_OK=" + str("printenv HOME" in out_cmd_path and os.environ.get("HOME", "") in out_cmd_path))
-print("CD_DIRS_OK=" + str("s3.c" not in out_cd_files and "cd txt/" in out_cd_dir and "/src/txt\n" in out_cd_pwd.replace("\r", "")))
+print("BUILTIN_SINGLE_OK=" + str("jobs" in out_builtin_single and "execvp" not in out_builtin_single))
+builtin_list_words = out_builtin_list.replace("\r", "").split()
+print("BUILTIN_LIST_OK=" + str("fg" in builtin_list_words and any(w.startswith("fg") and w != "fg" for w in builtin_list_words)))
+print("CD_DIRS_OK=" + str("s3main.c" not in out_cd_files and "subshell.c" not in out_cd_files and "cd txt/" in out_cd_dir and "/src/txt\n" in out_cd_pwd.replace("\r", "")))
 print("CMD_PAREN_OK=" + str("( whoami)" in out_cmd_paren and whoami_expected in out_cmd_paren))
 print("CTRLD_OK=" + str("still_here" in out_ctrld_nonempty and ctrld_rc == 0))
 EOF
@@ -670,25 +743,25 @@ else
 fi
 
 if grep -q "FIRST_TAB_BEEP_OK=True" <<< "$TAB_PTY_OUT"; then
-    pass "First Tab with several matches ('echo s3.<TAB>') beeps without listing"
+    pass "First Tab with several matches ('echo demo.<TAB>') beeps without listing"
 else
     fail "First Tab with several matches should only beep" "$TAB_PTY_OUT"
 fi
 
 if grep -q "MULTI_LIST_OK=True" <<< "$TAB_PTY_OUT"; then
-    pass "Second Tab ('echo s3.<TAB><TAB>') lists all matches ('s3.c s3.h') and redraws prompt with partial line"
+    pass "Second Tab ('echo demo.<TAB><TAB>') lists all matches ('demo.c demo.h') and redraws prompt with partial line"
 else
     fail "Multi-match Tab listing failed" "$TAB_PTY_OUT"
 fi
 
 if grep -q "PREFIX_TAB_OK=True" <<< "$TAB_PTY_OUT"; then
-    pass "Common-prefix Tab ('echo s<TAB>') fills in the shared prefix 's3'"
+    pass "Common-prefix Tab ('echo d<TAB>') fills in the shared prefix 'demo'"
 else
     fail "Common-prefix Tab completion failed" "$TAB_PTY_OUT"
 fi
 
 if grep -q "MULTI_FINISH_OK=True" <<< "$TAB_PTY_OUT"; then
-    pass "User can continue typing after multi-match Tab ('c<ENTER>' -> executes 'echo s3.c')"
+    pass "User can continue typing after multi-match Tab ('c<ENTER>' -> executes 'echo demo.c')"
 else
     fail "Continuing input after multi-match Tab failed" "$TAB_PTY_OUT"
 fi
@@ -709,6 +782,18 @@ if grep -q "CMD_PATH_OK=True" <<< "$TAB_PTY_OUT"; then
     pass "Command Tab searches \$PATH ('printen<TAB>' -> 'printenv', not in the old fixed list)"
 else
     fail "\$PATH command Tab completion failed" "$TAB_PTY_OUT"
+fi
+
+if grep -q "BUILTIN_SINGLE_OK=True" <<< "$TAB_PTY_OUT"; then
+    pass "Tab completes shell built-ins ('job<TAB>' -> 'jobs')"
+else
+    fail "Built-in Tab completion failed" "$TAB_PTY_OUT"
+fi
+
+if grep -q "BUILTIN_LIST_OK=True" <<< "$TAB_PTY_OUT"; then
+    pass "Built-ins are listed alongside \$PATH programs ('fg<TAB><TAB>' lists 'fg' with e.g. 'fgrep')"
+else
+    fail "Built-in listing with \$PATH programs failed" "$TAB_PTY_OUT"
 fi
 
 if grep -q "CD_DIRS_OK=True" <<< "$TAB_PTY_OUT"; then
@@ -737,14 +822,22 @@ section "8. Unspaced & Combined Input/Output Redirection"
 # Test: Unspaced '>', '>>', '<', subshell redirection, and quoted '>' literal
 OUT_UNSPACED=$(run_s3_in_dir "$TEST_TMP" "echo alpha>unspaced.txt\necho beta>>unspaced.txt\ncat<unspaced.txt\n(echo sub_unspaced)>sub_unspaced.txt\ncat sub_unspaced.txt\necho \"a>b\"\nexit" | strip_prompts)
 EXPECTED_UNSPACED=$'alpha\nbeta\nsub_unspaced\na>b'
+if [[ "$OUT_UNSPACED" == "$EXPECTED_UNSPACED" ]]; then
+    pass "Unspaced redirection ('>', '>>', '<', '(...)>file') and quoted 'a>b' work properly"
+else
+    fail "Unspaced redirection test failed" "Expected: '$EXPECTED_UNSPACED', Got: '$OUT_UNSPACED'"
+fi
+
+# Test: Quoted operators are ordinary words, both as arguments and as filenames
+# ('>' in quotes is printed, a file literally named '>' can be written and read, and a glob result named '>' stays a word)
 QUOTED_OPERATORS="$TEST_TMP/quoted-operators"
 mkdir "$QUOTED_OPERATORS"
 OUT_QUOTED_OPERATORS=$(run_s3_in_dir "$QUOTED_OPERATORS" "echo '>'\necho '<' '>>' | cat\n(echo literal_filename)> \">\"\ncat < '>'\ncat < ?\necho ?\nexit" 2>&1 | strip_prompts)
 EXPECTED_QUOTED_OPERATORS=$'>\n< >>\nliteral_filename\nliteral_filename\n>'
-if [[ "$OUT_UNSPACED" == "$EXPECTED_UNSPACED" && "$OUT_QUOTED_OPERATORS" == "$EXPECTED_QUOTED_OPERATORS" ]]; then
-    pass "Unspaced redirection and quoted operator arguments and filenames work properly"
+if [[ "$OUT_QUOTED_OPERATORS" == "$EXPECTED_QUOTED_OPERATORS" ]]; then
+    pass "Quoted operators ('>', '<', '>>') are plain words as arguments and filenames"
 else
-    fail "Unspaced or quoted redirection test failed" "Unspaced: '$OUT_UNSPACED', Quoted: '$OUT_QUOTED_OPERATORS'"
+    fail "Quoted operator test failed" "Expected: '$EXPECTED_QUOTED_OPERATORS', Got: '$OUT_QUOTED_OPERATORS'"
 fi
 
 # Test: Combined '<' and '>' redirection (normal order)

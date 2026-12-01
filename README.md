@@ -10,14 +10,23 @@ This repository contains the implementation of **`s3` (Software Systems Shell)**
 
 ```text
 ├── src/
-│   ├── s3main.c            # Main REPL control flow of the shell
-│   ├── s3.h                # Function declarations, data structures, constants, and includes
-│   ├── s3.c                # Implementation of shell parsing, built-ins, redirection, and execution
+│   ├── s3main.c            # Main loop: read a line, split it into commands and run each one
+│   ├── s3.h                # Shared constants, types and function declarations (grouped by file)
+│   ├── prompt.c            # Custom prompt (user@host, ~ shortening, colours)
+│   ├── input.c             # Reading a line in raw terminal mode (keys, Ctrl+C/D, Backspace)
+│   ├── history.c           # Command history ring buffer and Up/Down arrows
+│   ├── tab_completion.c    # Tab completion for commands ($PATH + built-ins), files and directories
+│   ├── parser.c            # Splitting on ; & | and tokenizing commands (quotes, operators)
+│   ├── globbing.c          # Wildcard expansion (* and ?)
+│   ├── redirection.c       # Parsing and applying <, > and >>
+│   ├── subshell.c          # Subshells ( ... ) run in a new s3 process
+│   ├── cd.c                # The cd built-in and the previous directory (cd -)
+│   ├── jobs.c              # Running commands and pipelines as jobs; &, fg, bg, jobs
 │   └── txt/
 │       └── phrases.txt     # Sample text file for testing shell commands
 ├── testing/                # Automated regression & verification test suites
 │   ├── test_sec0_to_7.sh   # Master automated test suite (Sections 0–7, 68 tests)
-│   ├── test_sec8_globbing.sh # Globbing, redirection, and usability (49 tests)
+│   ├── test_sec8_globbing.sh # Globbing, redirection, and usability (56 tests)
 │   └── test_job_control.py  # Background execution and interactive job control
 ├── images/                 # Screenshots used in this README
 │   ├── custom_prompt.png
@@ -44,7 +53,7 @@ From the repository root:
 
 ```bash
 ./testing/test_sec0_to_7.sh     # Runs all 68 tests covering Sections 0–7 (Core 70%)
-./testing/test_sec8_globbing.sh # Runs 49 Section 8 regression tests
+./testing/test_sec8_globbing.sh # Runs 56 Section 8 regression tests
 python3 testing/test_job_control.py
 ```
 
@@ -85,8 +94,8 @@ Input cases handled:
 
 | Input | Result |
 |---|---|
-| `echo *.c` | `s3.c s3main.c` |
-| `echo s?.c` | `s3.c` (`?` matches exactly one character) |
+| `echo *.c` | every `.c` file in `src/`, e.g. `cd.c globbing.c history.c ...` |
+| `echo ??.c` | `cd.c` (each `?` matches exactly one character) |
 | `echo txt/p?rase*.txt` | `txt/phrases.txt` (`*` and `?` combined, in a subdirectory) |
 | `echo *.h txt/*.txt` | several patterns in one command are all expanded |
 | `echo *.nonexistent` | `*.nonexistent` (no match, so left as typed) |
@@ -160,7 +169,7 @@ if (glob(pattern, 0, NULL, &tab_results) == 0){
 
 Both kinds of matches then go through `apply_tab_matches`, which works like Bash:
 
-1. **First Tab:** fills in the part that all matches have in common. With one match this completes the whole word. E.g. in `src/`, `echo s` → `echo s3` because `s3.c`, `s3.h` and `s3main.c` all start with `s3`.
+1. **First Tab:** fills in the part that all matches have in common. With one match this completes the whole word. E.g. in a folder with `demo.c`, `demo.h` and `demo_main.c`, `echo d` → `echo demo` because all three start with `demo`.
 2. **If there is nothing more to fill in**, the first Tab just beeps.
 3. **Second Tab in a row:** lists all the matches on a new line, then redraws the prompt with the same partly typed input so the user can carry on typing. If there are more than 100 matches the user is asked `Display all N possibilities? (y/n)` first.
 
@@ -169,8 +178,8 @@ E.g. `cd` Tab beeps, because `cd`, `cd-drive`, `cd-info`... all share only `cd`.
 | Input | Result |
 |---|---|
 | `printen` Tab | `printenv` (found on `$PATH`) |
-| `echo s` Tab | `echo s3` (shared part filled in) |
-| `echo s3` Tab Tab | beep, then lists `s3.c s3.h s3main.c` |
+| `echo d` Tab (with `demo.c`, `demo.h`, `demo_main.c`) | `echo demo` (shared part filled in) |
+| `echo s3` Tab Tab (in `src/`) | beep, then lists `s3.h s3main.c` |
 | `echo s3m` Tab | `echo s3main.c` (single match) |
 | `echo hi \| gre` Tab | `echo hi \| grep` (command after `\|`) |
 | `g` Tab Tab | `Display all 269 possibilities? (y/n)` |
@@ -230,15 +239,14 @@ At startup `realpath(argv[0])` saves the full path of the running `s3`. Without 
 
 | Limitation | Example | What happens |
 |---|---|---|
-| Partly quoted words are not globbed | `echo "my dir"/*.c` | printed as typed; Bash would expand the unquoted `*.c` part |
 | No `~` expansion outside `cd` | `ls ~` | `~` is passed as typed; `cd ~` and `cd ~/<dir>` do work |
 | No variable expansion | `echo $HOME` | prints `$HOME` literally |
-| No stderr redirection | `ls nosuch 2> err.txt` | `2` is passed to `ls` as an argument |
+| No stderr redirection | `ls nosuch 2> err.txt`, `cmd 2>&1` | `2>` passes `2` to the program as an argument; `2>&1`, `>&` and `&>` are rejected with an error |
 | Heredocs (`<<`) not supported | `cat << EOF` | read as two `<` operators |
-| Only one redirection per direction | `ls > a > b` | rejected with the error `multiple redirection tokens`; Bash would create both files and write to the last |
 | No cursor movement while typing | ← / →, Home, End, Delete | keys are ignored (no stray characters); only Backspace edits the line |
 | History is not saved | restart `s3` | history starts empty each session |
 | `exit` ignores a status code | `exit 3` | the shell exits with status 0 |
+| Built-ins ignore redirection | `jobs > jobs.txt`, `cd /tmp < missing` | built-ins run inside the shell without applying the redirection: the output goes to the terminal and no file is created or checked |
 
 ---
 # Who Did What

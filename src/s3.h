@@ -61,39 +61,58 @@ typedef struct {
 
 
 
-//Shell I/O and related functions (add more as appropriate)
-void read_command_line(char line[], char lwd[]);
+// ===========================================================================
+// Shared functions, grouped by the file that defines them
+// (helpers used only inside one file stay static in that file)
+// ===========================================================================
+
+// ---- prompt.c: custom prompt ----
 void construct_shell_prompt(char shell_prompt[], char lwd[]);
+
+// ---- input.c: reading a command line in raw terminal mode ----
+void read_command_line(char line[], char lwd[]);
+// next input character; also collects finished background jobs while waiting
+int read_shell_char(void);
+
+// ---- history.c: command history (Up/Down arrows) ----
+void add_to_history(char line[]);
+void handle_history_arrows(char line[], int *len, int *hist_idx, const char shell_prompt[]);
+int history_size(void);
+
+// ---- tab_completion.c: Tab completion for commands, files and directories ----
+void handle_tab_completion(char line[], int *len, const char shell_prompt[], int second_tab);
+
+// ---- parser.c: splitting and tokenizing ----
+// splits the command list on top-level ';' and '&', recording which commands run in the background
+int parse_command_list(char line[], char *commands[], int background[], int *count);
+// splits one command on top-level '|' into pipeline stages
+int parse_pipe_stages(char line[], char *pipe_stages[MAX_PIPE_STAGES + 1], int *num_stages);
+// tokenizes one stage into args, recording which tokens are real (unquoted) redirection operators
 int parse_command(char line[], char *args[], int *argsc, RedirectType operators[]);
 
-// ===========================================================================
-// Srivathsan code
-// ===========================================================================
+// ---- globbing.c: wildcard expansion ----
+// expands unquoted * and ? patterns; tokens with quoted[i] set are left literal
+int expand_globs(char *args[], int *argsc, const int quoted[], RedirectType operators[]);
 
-// Initializes lwd with the starting current working directory (using getcwd)
-void init_lwd(char lwd[]);
-
-// Executes the 'cd' built-in command and updates lwd
-void run_cd(char *args[], int argsc, char lwd[]);
-
-// Splits the command list on top-level ';' and '&', recording background jobs.
-int parse_command_list(char line[], char *commands[], int background[], int *count);
-
-// helper function for expanding glob wildcard inputs (* and ?); tokens with quoted[i] set are left literal
-void expand_globs(char *args[], int *argsc, const int quoted[], RedirectType operators[]);
-
-// helper functions for history features
-void add_to_history(char line[]);
-// ===========================================================================
-// Advait code 
-// ===========================================================================
-
+// ---- redirection.c: <, > and >> ----
 int parse_redirection(char *args[], int *argsc, const RedirectType operators[], Redirection *redir);
 int apply_redirection(const Redirection *redir);
 
-int parse_pipe_stages(char line[], char *pipe_stages[MAX_PIPE_STAGES + 1], int *num_stages);
+// ---- subshell.c: ( ... ) ----
+// returns 1 if line is a subshell (args set up to run a new s3), 0 if not, -1 on a syntax error
+int prepare_subshell_command(char line[], char shell_path[], char *args[], Redirection *redir);
+
+// ---- cd.c: the cd built-in ----
+// initializes lwd with the starting current working directory (using getcwd)
+void init_lwd(char lwd[]);
+// runs cd in the shell process and updates lwd for cd -
+void run_cd(char *args[], int argsc, char lwd[]);
+
+// ---- jobs.c: job control and running commands ----
 void init_job_control(int top_level);
 void execute_job(char *stages[], int num_stages, int background, const char *command,
                  char shell_path[], char lwd[]);
+void reap_background_jobs(void);
+const sigset_t *job_input_mask(void);
 
 #endif

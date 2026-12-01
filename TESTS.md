@@ -5,7 +5,7 @@ Every test case in the three automated test suites, grouped by feature.
 | Suite | Covers | Tests |
 |---|---|---|
 | [`testing/test_sec0_to_7.sh`](testing/test_sec0_to_7.sh) | Sections 0–7 (core features) | 68 |
-| [`testing/test_sec8_globbing.sh`](testing/test_sec8_globbing.sh) | Section 8 (stretch goals) | 49 |
+| [`testing/test_sec8_globbing.sh`](testing/test_sec8_globbing.sh) | Section 8 (stretch goals) | 56 |
 | [`testing/test_job_control.py`](testing/test_job_control.py) | Job control (stretch goal) | 5 |
 
 Run them from the repository root:
@@ -26,8 +26,8 @@ Most tests run the same command in `s3` and in Bash and check that the output (a
 
 | # | Test | Checks |
 |---|---|---|
-| 1 | Source files exist | `src/s3main.c`, `src/s3.h` and `src/s3.c` are present |
-| 2 | Clean compile | `gcc -Wall -Wextra -g s3main.c s3.c -o s3` gives no warnings |
+| 1 | Source files exist | `s3main.c`, `s3.h` and all 10 feature files (`prompt.c`, `input.c`, ... `jobs.c`) are in `src/` |
+| 2 | Clean compile | `gcc -Wall -Wextra -g *.c -o s3` gives no warnings |
 
 ## Basic Commands & Process Lifecycle (21)
 
@@ -142,7 +142,7 @@ Most tests run the same command in `s3` and in Bash and check that the output (a
 | 1 | `echo *.c` | `*` expands, same as Bash |
 | 2 | `wc -l txt/*.txt` | pattern in a subfolder |
 | 3 | `echo *.h txt/*.txt` | several patterns in one command |
-| 4 | `echo s?.c` | `?` matches one character |
+| 4 | `echo ??.c` | `?` matches one character (`cd.c`) |
 | 5 | `echo s3.?` | `?` in the extension |
 | 6 | `echo txt/p?rase*.txt` | `*` and `?` together |
 | 7 | `echo *.nonexistent_ext_xyz` | no match → left as typed |
@@ -150,7 +150,7 @@ Most tests run the same command in `s3` and in Bash and check that the output (a
 | 9 | `wc -l < txt/*.txt` | works as a redirection filename |
 | 10 | `cat txt/*.txt \| grep burn \| wc -l` | works in a pipeline |
 | 11 | `(cd t*t ; ls *.txt) ; pwd` | works in subshells and batches |
-| 12 | `echo /usr/bin/*` | huge expansion capped at `MAX_ARGS`, no crash |
+| 12 | `echo * > out.txt` with 200 files | expansion past `MAX_ARGS` is rejected with an error; nothing runs (no `out.txt`) and the shell continues |
 | 13 | `echo "*.c"` | double-quoted pattern not expanded |
 | 14 | `echo 's3.?'` | single-quoted pattern not expanded |
 
@@ -161,14 +161,17 @@ Most tests run the same command in `s3` and in Bash and check that the output (a
 | 1 | `find . -name "*.c"` | `*.c` reaches `find` unexpanded; matches Bash |
 | 2 | `echo "*.h" *.h` | quoted one kept, unquoted one expanded |
 
-## `cd` Improvements (2)
+## `cd` Improvements & Parse Errors (5)
 
 | # | Test | Checks |
 |---|---|---|
 | 1 | `cd txt extra` | rejected with `too many arguments`, directory unchanged |
 | 2 | `cd ~` and `cd ~/.` | `~` expands to `$HOME` |
+| 3 | `echo hi 2>&1`, `echo a >& f`, `echo b &> f` | rejected with an error instead of splitting at `&` into a background job |
+| 4 | `echo :( ; echo second` | unclosed `(` reported as a syntax error, not silently swallowing the `;` |
+| 5 | `echo "hello; echo x` and `echo 'abc` | unterminated quotes reported as errors |
 
-## Custom Prompt (5)
+## Custom Prompt (6)
 
 | # | Test | Checks |
 |---|---|---|
@@ -176,7 +179,8 @@ Most tests run the same command in `s3` and in Bash and check that the output (a
 | 2 | Terminal | shows `user@host` |
 | 3 | Terminal | `$HOME` shortened to `~` |
 | 4 | Terminal, `cd /tmp` | full path shown outside `$HOME` |
-| 5 | Terminal | ANSI colours present and reset afterwards |
+| 5 | Terminal, `HOME=""` | empty `HOME` doesn't shorten every path to `~` (shows `/tmp`) |
+| 6 | Terminal | ANSI colours present and reset afterwards |
 
 ## Command History (7)
 
@@ -190,33 +194,36 @@ Most tests run the same command in `s3` and in Bash and check that the output (a
 | 6 | More than 100 commands | oldest (#1–#5) dropped, latest 100 (#6–#105) kept |
 | 7 | Delete, Home, End, Page Up/Down, Ctrl+Arrow | ignored; no stray characters such as `~` added to the line |
 
-## Tab Completion (12)
+## Tab Completion (14)
 
 | # | Test | Checks |
 |---|---|---|
 | 1 | `wc -l txt/ph` Tab | single file match completes and runs |
 | 2 | History after Tab | full completed command is saved, not the partial one |
-| 3 | `echo s3.` Tab | several matches, nothing to add → beep, no list |
-| 4 | `echo s3.` Tab Tab | second Tab lists `s3.c s3.h` and redraws the line |
-| 5 | `echo s` Tab | fills in the shared part `s3` |
-| 6 | Typing after a list | `c` Enter runs `echo s3.c` |
+| 3 | `echo demo.` Tab | several matches, nothing to add → beep, no list (run in a test folder holding `demo.c`, `demo.h`, `demo_main.c`) |
+| 4 | `echo demo.` Tab Tab | second Tab lists `demo.c demo.h` and redraws the line |
+| 5 | `echo d` Tab | fills in the shared part `demo` |
+| 6 | Typing after a list | `c` Enter runs `echo demo.c` |
 | 7 | `whoa` Tab | single command match → `whoami` and runs |
 | 8 | `who` Tab Tab | lists `who whoami` from `$PATH`, each once |
 | 9 | `printen` Tab | finds `printenv` on `$PATH` |
-| 10 | `cd s` Tab Tab / `cd t` Tab | only folders after `cd`: no files offered, `cd txt/` |
-| 11 | After `;`, `\|` and `(` | command completion still used |
-| 12 | Ctrl+D | ignored on a non-empty line; exits with status 0 on an empty line |
+| 10 | `job` Tab | completes the built-in `jobs` and runs it |
+| 11 | `fg` Tab Tab | lists the built-in `fg` alongside `$PATH` programs such as `fgrep` |
+| 12 | `cd s` Tab Tab / `cd t` Tab | only folders after `cd`: no files offered, `cd txt/` |
+| 13 | After `;`, `\|` and `(` | command completion still used |
+| 14 | Ctrl+D | ignored on a non-empty line; exits with status 0 on an empty line |
 
-## Combined & Unspaced Redirection (6)
+## Combined & Unspaced Redirection (7)
 
 | # | Test | Checks |
 |---|---|---|
-| 1 | `echo alpha>f`, `echo beta>>f`, `cat<f`, `(echo sub)>f`, `echo '>'` | redirection works without spaces, and quoted operators and glob matches can be used as literal arguments or filenames |
-| 2 | `sort < txt/phrases.txt > out.txt` | input and output together |
-| 3 | `sort > out.txt < txt/phrases.txt` | same, in reverse order |
-| 4 | `head -n 3 < txt/phrases.txt >> out.txt` | input and append together |
-| 5 | `sort<txt/phrases.txt>out.txt` | combined, with no spaces |
-| 6 | `cat < a.txt < b.txt` and `echo hi > a.txt > b.txt` | two of the same direction rejected |
+| 1 | `echo alpha>f`, `echo beta>>f`, `cat<f`, `(echo sub)>f`, `echo "a>b"` | redirection works without spaces; quoted `>` inside a word is not a redirection |
+| 2 | `echo '>'`, `echo '<' '>>'`, `(echo x)> ">"`, `cat < '>'`, `cat < ?` | quoted operators are plain words, a file literally named `>` can be written and read, and a glob match named `>` stays a word |
+| 3 | `sort < txt/phrases.txt > out.txt` | input and output together |
+| 4 | `sort > out.txt < txt/phrases.txt` | same, in reverse order |
+| 5 | `head -n 3 < txt/phrases.txt >> out.txt` | input and append together |
+| 6 | `sort<txt/phrases.txt>out.txt` | combined, with no spaces |
+| 7 | `cat < a.txt < b.txt` and `echo hi > a.txt > b.txt` | two of the same direction rejected |
 
 ---
 
